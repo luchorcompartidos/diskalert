@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Archivos: Android 5 los da al instalar; 6 a 10 se piden en la app; 11+ "Acceso a todos los archivos". -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <!-- Tamaño y caché de cada app: 8+ con "Acceso a uso"; 5 a 7.1 con GET_PACKAGE_SIZE. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.GET_PACKAGE_SIZE" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- La revisión periódica sigue después de reiniciar el equipo. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Buscar versión nueva en GitHub. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:name=".DiskAlertApp"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
+        android:supportsRtl="true"
+        android:theme="@style/Tema"
+        tools:targetApi="35">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".EditarVigilanciaActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".ReglasActivity" android:exported="false" />
+        <activity android:name=".EditarReglaActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".VistaPreviaActivity" android:exported="false" />
+        <activity android:name=".ExplorarActivity" android:exported="false"
+            android:windowSoftInputMode="stateHidden" />
+        <activity android:name=".AppsActivity" android:exported="false" />
+        <activity android:name=".PapeleraActivity" android:exported="false" />
+        <activity android:name=".RegistroActivity" android:exported="false" />
+        <activity android:name=".AjustesActivity" android:exported="false" />
+
+        <service
+            android:name=".RevisionJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+    </application>
+</manifest>

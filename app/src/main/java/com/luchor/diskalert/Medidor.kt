@@ -1,0 +1,235 @@
+package com.luchor.diskalert
+
+import android.Manifest
+import android.annotation.TargetApi
+import android.app.Activity
+import android.app.AppOpsManager
+import android.app.usage.StorageStatsManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.IPackageStatsObserver
+import android.content.pm.PackageManager
+import android.content.pm.PackageStats
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.os.storage.StorageManager
+import android.provider.Settings
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class Archivo(val path: String, val bytes: Long, val fecha: Long) {
+    val nombre: String get() = path.substringAfterLast('/')
+}
+
+class TamApp(val pkg: String, val nombre: String, val total: Long, val cache: Long)
+
+class Medicion(
+    val bytes: Long = 0,
+    val cantidad: Int = 0,
+    val viejos: Int = 0,
+    val total: Long = 0,
+    val libre: Long = 0,
+    val error: String? = null
+)
+
+/** Mide almacenamiento, carpetas y apps. Todo lo que toca archivos va en segundo plano. */
+object Medidor {
+    private val FOTOS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "dng")
+    private val VIDEOS = setOf("mp4", "3gp", "mkv", "webm", "mov", "avi", "m4v", "ts")
+
+    fun extension(p: String) = p.substringAfterLast('.', "").lowercase()
+    fun esFoto(p: String) = extension(p) in FOTOS
+    fun esVideo(p: String) = extension(p) in VIDEOS
+
+    fun pasaFiltro(p: String, f: Filtro) = when (f) {
+        Filtro.TODO -> true
+        Filtro.FOTOS -> esFoto(p)
+        Filtro.VIDEOS -> esVideo(p)
+    }
+
+    fun ext(): File = Environment.getExternalStorageDirectory()
+
+    class Total(val total: Long, val libre: Long) { val ocupado: Long get() = total - libre }
+
+    fun total(): Total = try {
+        val s = StatFs(Environment.getDataDirectory().path)
+        Total(s.totalBytes, s.availableBytes)
+    } catch (e: Exception) { Total(0, 0) }
+
+    // ------------------------------------------------------------------ Permisos
+
+    fun permisoArchivos(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager()
+        if (Build.VERSION.SDK_INT >= 23)
+            return ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        return true
+    }
+
+    fun pedirArchivos(a: Activity) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                a.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + a.packageName)))
+            } catch (e: Exception) {
+                try { a.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } catch (e2: Exception) { }
+            }
+        } else if (Build.VERSION.SDK_INT >= 23) {
+            a.requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 10)
+        }
+    }
+
+    /** "Acceso a uso": hace falta desde Android 8 para medir apps. Antes alcanza con GET_PACKAGE_SIZE. */
+    fun tieneUso(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return true
+        return try {
+            val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            @Suppress("DEPRECATION")
+            val m = ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), ctx.packageName)
+            m == AppOpsManager.MODE_ALLOWED
+        } catch (e: Exception) { false }
+    }
+
+    fun pedirUso(a: Activity) {
+        try { a.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) } catch (e: Exception) { }
+    }
+
+    fun abrirFichaApp(a: Activity, pkg: String) {
+        try { a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))) } catch (e: Exception) { }
+    }
+
+    // ------------------------------------------------------------------ Archivos
+
+    /** Carpetas de cada objetivo (solo las que existen). */
+    fun raices(o: Objetivo, param: String): List<File> {
+        val e = ext()
+        val wa = listOf("com.whatsapp" to "WhatsApp", "com.whatsapp.w4b" to "WhatsApp Business")
+        val l = when (o) {
+            Objetivo.CARPETA -> if (param.isBlank()) emptyList() else listOf(File(param))
+            Objetivo.WA_BACKUPS -> wa.flatMap { (p, n) -> listOf(File(e, "Android/media/$p/$n/Databases"), File(e, "$n/Databases")) }
+            Objetivo.WA_MEDIA -> wa.flatMap { (p, n) -> listOf(File(e, "Android/media/$p/$n/Media"), File(e, "$n/Media")) }
+            Objetivo.CAMARA -> listOf(File(e, "DCIM/Camera"))
+            Objetivo.CAPTURAS -> listOf(File(e, "Pictures/Screenshots"), File(e, "DCIM/Screenshots"))
+            else -> emptyList()
+        }
+        return l.filter { it.isDirectory }.distinctBy { try { it.canonicalPath } catch (x: Exception) { it.path } }
+    }
+
+    /** Todos los archivos del objetivo (sin la papelera ni lo excluido). */
+    fun listar(o: Objetivo, param: String, excluidos: List<String>): List<Archivo> {
+        val res = ArrayList<Archivo>()
+        val papelera = Papelera.raiz().path
+        val pendientes = ArrayDeque<File>()
+        raices(o, param).forEach { pendientes.add(it) }
+        val vistos = HashSet<String>()
+        while (pendientes.isNotEmpty()) {
+            val d = pendientes.removeFirst()
+            val canon = try { d.canonicalPath } catch (x: Exception) { d.path }
+            if (!vistos.add(canon)) continue
+            val hijos = d.listFiles() ?: continue
+            for (f in hijos) {
+                val p = f.path
+                if (p.startsWith(papelera) || excluidos.any { p == it || p.startsWith("$it/") }) continue
+                if (f.isDirectory) pendientes.add(f)
+                else res.add(Archivo(p, f.length(), f.lastModified()))
+            }
+        }
+        return res
+    }
+
+    /** Lista con caché por corrida (varias vigilancias o reglas sobre la misma carpeta). */
+    fun listarCache(o: Objetivo, param: String, cache: MutableMap<String, List<Archivo>>?): List<Archivo> {
+        val clave = "${o.name}|$param"
+        cache?.get(clave)?.let { return it }
+        val l = listar(o, param, Datos.copiaExcluidos())
+        cache?.put(clave, l)
+        return l
+    }
+
+    // ------------------------------------------------------------------ Apps
+
+    fun tamanio(ctx: Context, pkg: String): TamApp? {
+        val pm = ctx.packageManager
+        val nombre = try { pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString() } catch (e: Exception) { pkg }
+        return if (Build.VERSION.SDK_INT >= 26) tam26(ctx, pkg, nombre) else tamViejo(pm, pkg, nombre)
+    }
+
+    @TargetApi(26)
+    private fun tam26(ctx: Context, pkg: String, nombre: String): TamApp? = try {
+        val ssm = ctx.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
+        val st = ssm.queryStatsForPackage(StorageManager.UUID_DEFAULT, pkg, android.os.Process.myUserHandle())
+        TamApp(pkg, nombre, st.appBytes + st.dataBytes, st.cacheBytes)
+    } catch (e: Exception) { null }
+
+    /** Android 5 a 7.1: PackageManager.getPackageSizeInfo (oculto) por reflexión. */
+    @Suppress("DEPRECATION")
+    private fun tamViejo(pm: PackageManager, pkg: String, nombre: String): TamApp? = try {
+        val listo = CountDownLatch(1)
+        var res: PackageStats? = null
+        val obs = object : IPackageStatsObserver.Stub() {
+            override fun onGetStatsCompleted(pStats: PackageStats?, succeeded: Boolean) {
+                if (succeeded) res = pStats
+                listo.countDown()
+            }
+        }
+        val m = pm.javaClass.getMethod("getPackageSizeInfo", String::class.java, IPackageStatsObserver::class.java)
+        m.invoke(pm, pkg, obs)
+        listo.await(3, TimeUnit.SECONDS)
+        res?.let { s ->
+            val total = s.codeSize + s.dataSize + s.cacheSize + s.externalCodeSize + s.externalDataSize +
+                s.externalCacheSize + s.externalMediaSize + s.externalObbSize
+            TamApp(pkg, nombre, total, s.cacheSize + s.externalCacheSize)
+        }
+    } catch (e: Throwable) { null }
+
+    fun apps(ctx: Context): List<TamApp> {
+        val pm = ctx.packageManager
+        val lista = try { pm.getInstalledApplications(0) } catch (e: Exception) { emptyList() }
+        return lista.mapNotNull { tamanio(ctx, it.packageName) }
+    }
+
+    fun nombreApp(ctx: Context, pkg: String): String = try {
+        val pm = ctx.packageManager
+        pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString()
+    } catch (e: Exception) { pkg }
+
+    // ------------------------------------------------------------------ Medición de una vigilancia
+
+    fun medir(ctx: Context, v: Vigilancia, cache: MutableMap<String, List<Archivo>>?, ahora: Long): Medicion {
+        when {
+            v.objetivo == Objetivo.TOTAL -> {
+                val t = total()
+                return Medicion(bytes = t.ocupado, total = t.total, libre = t.libre)
+            }
+            v.objetivo == Objetivo.APP -> {
+                if (!tieneUso(ctx)) return Medicion(error = "Falta el «Acceso a uso»")
+                val t = tamanio(ctx, v.param) ?: return Medicion(error = "No se pudo medir la app (¿desinstalada?)")
+                return Medicion(bytes = t.total)
+            }
+            v.objetivo == Objetivo.CACHE_APPS -> {
+                if (!tieneUso(ctx)) return Medicion(error = "Falta el «Acceso a uso»")
+                val l = apps(ctx)
+                if (l.isEmpty()) return Medicion(error = "No se pudo medir la caché de las apps")
+                return Medicion(bytes = l.sumOf { it.cache })
+            }
+            else -> {
+                if (!permisoArchivos(ctx)) return Medicion(error = "Falta el permiso de archivos")
+                if (v.objetivo == Objetivo.CARPETA && v.param.isBlank()) return Medicion(error = "Falta elegir la carpeta")
+                val l = listarCache(v.objetivo, v.param, cache).filter { pasaFiltro(it.path, v.filtro) }
+                val limite = ahora - v.dias * Motor.DIA
+                return Medicion(bytes = l.sumOf { it.bytes }, cantidad = l.size, viejos = l.count { it.fecha < limite })
+            }
+        }
+    }
+
+    fun valor(v: Vigilancia, m: Medicion, ahora: Long): Double? = when (v.metrica) {
+        Metrica.OCUPADO_GB -> m.bytes / GB
+        Metrica.OCUPADO_PCT -> if (m.total > 0) m.bytes * 100.0 / m.total else null
+        Metrica.LIBRE_GB -> m.libre / GB
+        Metrica.CANTIDAD -> m.cantidad.toDouble()
+        Metrica.VIEJOS -> m.viejos.toDouble()
+        Metrica.CRECE_DIA -> Historial.crecimiento(v.id, Motor.DIA, ahora, m.bytes)?.let { it / GB }
+        Metrica.CRECE_SEMANA -> Historial.crecimiento(v.id, 7 * Motor.DIA, ahora, m.bytes)?.let { it / GB }
+    }
+}

@@ -1,0 +1,149 @@
+name: Compilar APK
+
+# Estándar de versiones de la caja de apps (SemVer, siempre tres números):
+#   - Sin marca en el commit (o "[skip release]"): compila de prueba, NO publica Release
+#     (el APK queda en Actions > Artifacts).
+#   - "[patch]" en el mensaje:  v0.0.1 -> v0.0.2 (la primera Patch es v0.0.1)
+#   - "[minor]" en el mensaje:  v0.1.1 -> v0.2.0
+#   - "[major]" en el mensaje:  v0.2.0 -> v1.0.0
+# Un solo APK universal (Android 5.0 en adelante, todas las arquitecturas: la app no tiene código nativo).
+# Cada Release lleva dos instaladores iguales: diskalert-X.Y.Z.apk y diskalert.apk (nombre fijo:
+# https://github.com/luchorcompartidos/diskalert/releases/latest/download/diskalert.apk baja siempre la última).
+# Un push que solo cambia documentos (.md) no corre el flujo (para correrlo igual: Run workflow).
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore: [ '**.md' ]
+  workflow_dispatch:
+    inputs:
+      marca:
+        description: 'Tipo de versión'
+        type: choice
+        options: [ prueba, patch, minor, major ]
+        default: prueba
+
+permissions:
+  contents: write
+
+concurrency:
+  group: compilar
+  cancel-in-progress: false
+
+jobs:
+  compilar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Calcular versión
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+          MARCA: ${{ inputs.marca }}
+        run: |
+          if grep -q '\[skip release\]' <<< "$MSG" && [ -z "$MARCA" ]; then tipo=prueba
+          elif [ "$MARCA" = "major" ] || { [ -z "$MARCA" ] && grep -q '\[major\]' <<< "$MSG"; }; then tipo=major
+          elif [ "$MARCA" = "minor" ] || { [ -z "$MARCA" ] && grep -q '\[minor\]' <<< "$MSG"; }; then tipo=minor
+          elif [ "$MARCA" = "patch" ] || { [ -z "$MARCA" ] && grep -q '\[patch\]' <<< "$MSG"; }; then tipo=patch
+          else tipo=prueba
+          fi
+          last=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          base="${last:-v0.0.0}"
+          IFS=. read -r X Y Z <<< "${base#v}"
+          if [ "$tipo" = "prueba" ]; then
+            echo "Compilación de prueba: no se publica Release."
+          else
+            case "$tipo" in
+              major) next="$((X+1)).0.0" ;;
+              minor) next="$X.$((Y+1)).0" ;;
+              patch) next="$X.$Y.$((Z+1))" ;;
+            esac
+          fi
+          echo "TIPO=$tipo" >> "$GITHUB_ENV"
+          [ -n "$next" ] && echo "VERSION_NAME=$next" >> "$GITHUB_ENV"
+          echo "Última: ${last:-ninguna} -> Nueva: ${next:-(prueba)}"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Preparar firma
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/firma.p12"
+            # El alias se toma del propio archivo (la primera clave privada que tenga).
+            alias=$(keytool -list -keystore "$RUNNER_TEMP/firma.p12" -storepass "$KEYSTORE_PASS" 2>/dev/null \
+                    | grep -i 'PrivateKeyEntry' | head -1 | cut -d, -f1)
+            if [ -z "$alias" ]; then
+              echo "::error::No se pudo leer la clave del secreto KEYSTORE_B64 (¿KEYSTORE_PASS correcta?)."
+              exit 1
+            fi
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/firma.p12" >> "$GITHUB_ENV"
+            echo "KEYSTORE_ALIAS=$alias" >> "$GITHUB_ENV"
+            echo "Firma fija con el alias: $alias"
+          else
+            echo "::warning::Falta el secreto KEYSTORE_B64: el APK se firma con una clave temporal y no podrá actualizar a versiones anteriores."
+          fi
+
+      # Hasta 3 intentos: el 429 pasajero de Maven Central se resuelve solo.
+      - name: Compilar
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          for i in 1 2 3; do
+            gradle assembleRelease --no-daemon && exit 0
+            espera=$((i == 1 ? 60 : 150)); echo "Intento $i falló; reintento en $espera s"; sleep "$espera"
+          done
+          exit 1
+
+      # El compilador de Kotlin no avisa si se usa una función de Android más nueva que minSdk (Android 5.0):
+      # si lint encuentra alguna sin proteger con SDK_INT, no se publica nada.
+      - name: Revisar funciones nuevas
+        run: |
+          gradle :app:lintRelease --no-daemon
+          r=app/build/reports/lint-results-release.xml
+          n=$(grep -c 'id="NewApi"' "$r" || true)
+          if [ "${n:-0}" -gt 0 ]; then
+            grep -A3 'id="NewApi"' "$r" | grep -E 'message=|file=|line=' || true
+            echo "::error::$n uso(s) de funciones más nuevas que la versión mínima (Android 5.0)."
+            exit 1
+          fi
+          echo "Sin funciones más nuevas que Android 5.0."
+
+      - name: Guardar APK de prueba
+        if: env.TIPO == 'prueba'
+        uses: actions/upload-artifact@v4
+        with:
+          name: diskalert-prueba-${{ github.run_number }}
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 7
+
+      - name: Publicar versión
+        if: env.TIPO != 'prueba'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="$VERSION_NAME"
+          cp app/build/outputs/apk/release/app-release.apk "diskalert-$V.apk"
+          cp app/build/outputs/apk/release/app-release.apk "diskalert.apk"
+          git tag "v$V"
+          git push origin "v$V"
+          {
+            git log -1 --pretty=%s | sed -E 's/ *\[(patch|minor|major)\]//g'
+            echo
+            echo "| Archivo | Arquitectura | Para |"
+            echo "|---|---|---|"
+            echo "| diskalert-$V.apk / diskalert.apk | universal (arm64-v8a, armeabi-v7a, x86) | Android 5.0 en adelante: celular y tablets |"
+          } > notas.md
+          gh release create "v$V" "diskalert-$V.apk" "diskalert.apk" \
+            --title "DiskAlert $V" --notes-file notas.md --latest

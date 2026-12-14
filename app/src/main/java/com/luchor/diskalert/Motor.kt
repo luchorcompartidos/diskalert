@@ -1,0 +1,300 @@
+package com.luchor.diskalert
+
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.util.Log
+import java.io.File
+import java.util.concurrent.locks.ReentrantLock
+
+/** Revisa vigilancias y corre reglas. Lo llama el trabajo periódico y el botón «Revisar ahora». */
+object Motor {
+    const val DIA = 86_400_000L
+    private const val HORA = 3_600_000L
+    private const val MARGEN = 5 * 60_000L
+    private val lock = ReentrantLock()
+
+    /** Devuelve false si ya había una revisión en curso. */
+    fun revisar(ctx: Context, forzar: Boolean): Boolean {
+        if (!lock.tryLock()) return false
+        try {
+            val app = ctx.applicationContext
+            Datos.cargar(app); Historial.cargar(app); Papelera.cargar(app)
+            val ahora = System.currentTimeMillis()
+            Historial.agregar("_total", ahora, Medidor.total().ocupado)
+            val cache = HashMap<String, List<Archivo>>()
+            for (v in Datos.copiaVigilancias()) {
+                if (!v.activa) continue
+                if (!forzar && ahora - v.ultimaRevision < v.horas * HORA - MARGEN) continue
+                try { evaluar(app, v, ahora, cache) } catch (e: Throwable) { v.error = "Error: ${e.message}" }
+            }
+            for (r in Datos.copiaReglas()) {
+                if (!r.activa) continue
+                if (ahora - r.ultimaCorrida < r.horas * HORA - MARGEN) continue
+                try { if (correrRegla(app, r, cache)) cache.clear() } catch (e: Throwable) { Registro.agregar(app, "Regla «${r.nombre}»: error ${e.message}") }
+            }
+            Papelera.purgar(app, Datos.diasPapelera)
+            Datos.guardar(app)
+            Historial.guardar(app)
+            return true
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    fun evaluar(ctx: Context, v: Vigilancia, ahora: Long, cache: MutableMap<String, List<Archivo>>) {
+        val m = Medidor.medir(ctx, v, cache, ahora)
+        v.ultimaRevision = ahora
+        if (m.error != null) { v.error = m.error; v.valor = null; return }
+        v.error = null
+        Historial.agregar(v.id, ahora, m.bytes)
+        val valor = Medidor.valor(v, m, ahora)
+        v.valor = valor
+        val nivel = nivelDe(v, valor)
+        val sube = nivel > v.nivel
+        val recordar = nivel > 0 && ahora - v.ultimoAviso > DIA
+        v.nivel = nivel
+        if (nivel == 0) Avisos.quitar(ctx, v.id)
+        else if ((sube || recordar) && v.canal != Canal.PANEL) {
+            Avisos.vigilancia(ctx, v)
+            v.ultimoAviso = ahora
+        }
+    }
+
+    fun nivelDe(v: Vigilancia, valor: Double?): Int {
+        if (valor == null) return 0
+        val inv = v.metrica.inversa
+        fun pasa(u: Double?) = u != null && (if (inv) valor <= u else valor >= u)
+        return when {
+            pasa(v.alerta) -> 2
+            pasa(v.aviso) -> 1
+            else -> 0
+        }
+    }
+
+    // ------------------------------------------------------------------ Reglas
+
+    /** Archivos que la regla borraría ahora (del más viejo al más nuevo). */
+    fun candidatos(r: Regla, cache: MutableMap<String, List<Archivo>>?): List<Archivo> {
+        if (r.objetivo == Objetivo.CARPETA && r.param.isBlank()) return emptyList()
+        val ordenados = Medidor.listarCache(r.objetivo, r.param, cache)
+            .filter { Medidor.pasaFiltro(it.path, r.filtro) }
+            .sortedBy { it.fecha }
+        val sel: List<Archivo> = when (r.condicion) {
+            Condicion.MAS_VIEJOS -> {
+                val lim = System.currentTimeMillis() - (r.valor * DIA).toLong()
+                ordenados.filter { it.fecha < lim }
+            }
+            Condicion.CONSERVAR -> {
+                val n = r.valor.toInt().coerceAtLeast(1)
+                if (ordenados.size > n) ordenados.subList(0, ordenados.size - n) else emptyList()
+            }
+            Condicion.TOTAL_MAX -> {
+                val lim = (r.valor * GB).toLong()
+                var suma = ordenados.sumOf { it.bytes }
+                val out = ArrayList<Archivo>()
+                for (a in ordenados) {
+                    if (suma <= lim) break
+                    out.add(a); suma -= a.bytes
+                }
+                out
+            }
+        }
+        if (r.maxGb <= 0) return sel
+        val tope = (r.maxGb * GB).toLong()
+        val out = ArrayList<Archivo>()
+        var suma = 0L
+        for (a in sel) {
+            if (suma + a.bytes > tope) break
+            out.add(a); suma += a.bytes
+        }
+        return out
+    }
+
+    /** Devuelve true si borró algo. */
+    private fun correrRegla(ctx: Context, r: Regla, cache: MutableMap<String, List<Archivo>>): Boolean {
+        r.ultimaCorrida = System.currentTimeMillis()
+        if (!Medidor.permisoArchivos(ctx)) {
+            Registro.agregar(ctx, "Regla «${r.nombre}»: falta el permiso de archivos")
+            return false
+        }
+        val c = candidatos(r, cache)
+        if (c.isEmpty()) return false
+        val bytes = c.sumOf { it.bytes }
+        return when {
+            r.modo == Modo.SIMULACION -> {
+                Registro.agregar(ctx, "Simulación «${r.nombre}»: ${r.accion.verbo.replace("mandó", "mandaría").replace("borró", "borraría")} ${c.size} archivos (${fmtBytes(bytes)})")
+                Avisos.regla(ctx, r, c.size, bytes, true)
+                false
+            }
+            r.modo == Modo.CONFIRMAR || Datos.pausaAuto -> {
+                Avisos.regla(ctx, r, c.size, bytes, false)
+                false
+            }
+            else -> {
+                val (n, b) = ejecutar(ctx, c, r.accion, "Regla «${r.nombre}» (automático)")
+                if (n > 0) Avisos.reglaHecha(ctx, r, n, b)
+                n > 0
+            }
+        }
+    }
+
+    /** Borra o manda a la papelera. Devuelve (cantidad, bytes). */
+    fun ejecutar(ctx: Context, archivos: List<Archivo>, accion: Accion, origen: String): Pair<Int, Long> {
+        var n = 0
+        var b = 0L
+        var fallos = 0
+        val rutas = ArrayList<String>()
+        for (a in archivos) {
+            val f = File(a.path)
+            val ok = if (accion == Accion.PAPELERA) Papelera.mover(ctx, f) else f.delete()
+            if (ok) { n++; b += a.bytes; rutas.add(a.path) } else fallos++
+        }
+        Papelera.guardar(ctx)
+        if (rutas.isNotEmpty()) try { MediaScannerConnection.scanFile(ctx, rutas.toTypedArray(), null, null) } catch (e: Exception) { }
+        val extra = if (fallos > 0) " ($fallos no se pudieron)" else ""
+        Registro.agregar(ctx, "$origen: ${accion.verbo} $n archivos (${fmtBytes(b)})$extra")
+        return n to b
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Notificaciones
+// ---------------------------------------------------------------------------------------------
+object Avisos {
+    private const val C_ALERTA = "alertas"
+    private const val C_SILENCIO = "silenciosas"
+    private const val C_REGLAS = "reglas"
+
+    private fun nm(ctx: Context) = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    fun canales(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val nm = nm(ctx)
+        nm.createNotificationChannel(NotificationChannel(C_ALERTA, "Alertas de espacio", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(C_SILENCIO, "Avisos silenciosos", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(C_REGLAS, "Reglas de borrado", NotificationManager.IMPORTANCE_DEFAULT))
+    }
+
+    private fun flags(): Int =
+        if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        else PendingIntent.FLAG_UPDATE_CURRENT
+
+    @Suppress("DEPRECATION")
+    private fun builder(ctx: Context, canal: String, conSonido: Boolean): Notification.Builder {
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, canal)
+        else Notification.Builder(ctx).apply {
+            setPriority(if (conSonido) Notification.PRIORITY_DEFAULT else Notification.PRIORITY_LOW)
+            if (conSonido) setDefaults(Notification.DEFAULT_ALL)
+        }
+        return b.setSmallIcon(R.drawable.ic_notif).setColor(Color.parseColor("#1565C0")).setAutoCancel(true)
+    }
+
+    private fun abrir(ctx: Context, cls: Class<*>, req: Int, extras: Intent.() -> Unit = {}): PendingIntent {
+        val i = Intent(ctx, cls).apply(extras).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        return PendingIntent.getActivity(ctx, req, i, flags())
+    }
+
+    private fun idDe(clave: String) = clave.hashCode() and 0x7fffffff
+
+    @Suppress("DEPRECATION")
+    fun vigilancia(ctx: Context, v: Vigilancia) {
+        val titulo = (if (v.nivel >= 2) "Alerta: " else "Aviso: ") + v.nombre
+        val umbrales = listOfNotNull(v.aviso?.let { "aviso ${fmtUmbral(v, it)}" }, v.alerta?.let { "alerta ${fmtUmbral(v, it)}" }).joinToString(" · ")
+        val texto = "${fmtValor(v, v.valor)} ($umbrales)"
+        val id = idDe(v.id)
+        val b = builder(ctx, if (v.canal == Canal.SILENCIOSA) C_SILENCIO else C_ALERTA, v.canal == Canal.SONIDO)
+            .setContentTitle(titulo).setContentText(texto)
+            .setContentIntent(abrir(ctx, MainActivity::class.java, id))
+        if (v.objetivo.deArchivos) {
+            b.addAction(0, "Explorar", abrir(ctx, ExplorarActivity::class.java, id + 1) {
+                putExtra("objetivo", v.objetivo.name); putExtra("param", v.param); putExtra("filtro", v.filtro.name)
+            })
+        } else if (v.objetivo == Objetivo.APP || v.objetivo == Objetivo.CACHE_APPS) {
+            b.addAction(0, "Ver apps", abrir(ctx, AppsActivity::class.java, id + 1))
+        }
+        try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
+    }
+
+    fun quitar(ctx: Context, clave: String) = try { nm(ctx).cancel(idDe(clave)) } catch (e: Exception) { }
+
+    fun idRegla(r: Regla) = idDe("regla_" + r.id)
+
+    fun regla(ctx: Context, r: Regla, n: Int, bytes: Long, simulacion: Boolean) {
+        val id = idRegla(r)
+        val titulo = if (simulacion) "Simulación: ${r.nombre}" else "Regla para confirmar: ${r.nombre}"
+        val verbo = if (r.accion == Accion.PAPELERA) "mandaría a la papelera" else "borraría"
+        val texto = "$verbo $n archivos (${fmtBytes(bytes)}). Tocá para revisar."
+        val b = builder(ctx, C_REGLAS, true).setContentTitle(titulo).setContentText(texto)
+            .setContentIntent(abrir(ctx, VistaPreviaActivity::class.java, id) { putExtra("regla", r.id) })
+        try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
+    }
+
+    fun reglaHecha(ctx: Context, r: Regla, n: Int, bytes: Long) {
+        val id = idRegla(r)
+        val texto = "${r.accion.verbo.replaceFirstChar { it.uppercase() }} $n archivos (${fmtBytes(bytes)})."
+        val b = builder(ctx, C_SILENCIO, false).setContentTitle("Regla aplicada: ${r.nombre}").setContentText(texto)
+            .setContentIntent(abrir(ctx, RegistroActivity::class.java, id))
+        try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Revisión periódica (JobScheduler existe desde Android 5.0: sin librerías)
+// ---------------------------------------------------------------------------------------------
+object Programador {
+    private const val ID = 1
+
+    fun programar(ctx: Context) {
+        try {
+            val js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+            if (js.allPendingJobs.any { it.id == ID }) return
+            val info = JobInfo.Builder(ID, ComponentName(ctx, RevisionJob::class.java))
+                .setPeriodic(60 * 60_000L)      // cada hora; cada vigilancia decide si le toca
+                .setPersisted(true)
+                .build()
+            js.schedule(info)
+        } catch (e: Exception) { }
+    }
+}
+
+class RevisionJob : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
+        Thread {
+            try { Motor.revisar(applicationContext, false) } catch (e: Throwable) { }
+            jobFinished(params, false)
+        }.start()
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean = true
+}
+
+class DiskAlertApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        // Atrapador de cierres: guarda el error para mostrarlo al volver a abrir la app.
+        val previo = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                getSharedPreferences("errores", MODE_PRIVATE).edit()
+                    .putString("ultimo", "${fmtFecha(System.currentTimeMillis())} · ${versionApp(this)} · Android ${Build.VERSION.RELEASE}\n" + Log.getStackTraceString(e))
+                    .commit()
+            } catch (x: Throwable) { }
+            previo?.uncaughtException(t, e)
+        }
+        Avisos.canales(this)
+    }
+}

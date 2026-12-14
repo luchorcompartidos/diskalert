@@ -1,0 +1,48 @@
+# DESARROLLO — DiskAlert
+
+> Se carga solo en cada chat (lo importa `CLAUDE.md`). Por eso: **corto**. Solo lo vigente.
+> Lo terminado y el historial van a `CHANGELOG.md`. Lecciones para otras apps: `plantilla/GUIA-TECNICA.md` del repo home.
+
+---
+
+## 1. Ficha rápida
+| Campo | Valor |
+|---|---|
+| App | DiskAlert (antes «CLEANER») |
+| Repo | luchorcompartidos/diskalert |
+| URL publicada | — (APK: https://github.com/luchorcompartidos/diskalert/releases/latest/download/diskalert.apk) |
+| Tipo | Android APK (Kotlin nativo, sin librerías, pantallas armadas con código) |
+| Estado | Prototipo |
+| Última versión (Release) | v0.0.1 — 2026-12-14 (primera; falta probarla) |
+| Se conecta con | ninguno (solo GitHub para buscar versión nueva) |
+| Dispositivos viejos (Android 5/6) | Sí |
+| Guías del repo home que aplican | ESTANDAR-VERSIONES.md (sección APK nativo), APK-DISPOSITIVOS-VIEJOS.md (sección 7, Kotlin) |
+
+## 2. Etapa actual
+**Etapa 1 — Versión completa inicial (v0.0.1)**
+- Objetivo: alertas de espacio por umbrales (aviso / alerta) y velocidad de crecimiento; focos (backups y archivos de WhatsApp, caché de apps, una app, cámara, capturas, carpeta); explorador por períodos; reglas de auto-borrado; papelera propia.
+- En curso: primera compilación en GitHub Actions y pruebas en los 3 equipos.
+
+## 3. Pendientes (en orden: el primero es la próxima tarea)
+1. Probar v0.0.1 en el celular (Android 15) y en las 2 tablets — listo cuando: instala, abre, da permisos, mide almacenamiento, WhatsApp, cámara, capturas y apps, y una regla en «Simulación» avisa.
+2. Actualizador dentro de la app (como Recordatorios/ANote: bajar e instalar desde el aviso). Hoy «Buscar versión nueva» abre el navegador.
+3. Evaluar integrarla como módulo de otra app (diskcompare): el núcleo (Modelo, Medidor, Motor, Papelera) no depende de las pantallas.
+- Dudas abiertas: tamaño de apps en Android 5/6 usa `getPackageSizeInfo` (oculto) por reflexión: confirmar que mide en las tablets.
+
+## 4. Decisiones vigentes
+- 2026-12-14 Nombre DiskAlert (repo diskalert); app independiente, núcleo separado de las pantallas para integrarla después a otra app.
+- 2026-12-14 Kotlin nativo sin librerías, `minSdk 21`, un solo APK universal (no tiene código nativo).
+- 2026-12-14 Modo por cada regla: Simulación / Con confirmación (por defecto) / Automático. El automático se activa solo eligiéndolo y aceptando un aviso con la simulación del momento. Interruptor global «Pausar auto-borrado».
+- 2026-12-14 Papelera propia en todas las versiones (`/sdcard/.DiskAlertPapelera`, con `.nomedia`, retención configurable, 30 días por defecto): la del sistema (Android 11+) pide confirmar cada vez y no sirve para el auto-borrado.
+- 2026-12-14 La caché de otras apps no se puede borrar (Android 6+): se mide, se alerta y se abre la ficha de la app.
+- 2026-12-14 Alertas por velocidad de crecimiento (24 h y 7 días) con el historial de revisiones (35 días).
+- 2026-12-14 Notificación con sonido / silenciosa / solo panel, por vigilancia. Se avisa al subir de nivel y se recuerda cada 24 h mientras siga.
+
+## 5. Datos técnicos de esta app
+- Archivos: `Modelo.kt` (Vigilancia, Regla, Datos, Historial, Registro), `Medidor.kt` (permisos, archivos, apps), `Motor.kt` (revisión, reglas, notificaciones, JobScheduler, atrapador de cierres), `Papelera.kt`, `Ui.kt` (base de pantallas y formatos), `Principal.kt`, `Reglas.kt`, `Explorar.kt`, `Otras.kt`.
+- Permisos por versión: archivos (5: al instalar; 6–10: en la app, con `requestLegacyExternalStorage`; 11+: «Acceso a todos los archivos»). Apps: 8+ «Acceso a uso» (`StorageStatsManager`); 5–7.1 `GET_PACKAGE_SIZE` + `IPackageStatsObserver` (AIDL en `src/main/aidl`). Notificaciones: se piden desde Android 13.
+- Revisión periódica: `JobScheduler` cada 1 h (persistente); cada vigilancia y regla decide si le toca según sus horas.
+- Datos en la carpeta privada: `datos.json`, `historial.json`, `registro.json`, `papelera.json`.
+- Cómo se publica: push a main → `compilar.yml` (GitHub Actions) compila, revisa con lint que no haya funciones más nuevas que Android 5.0 y publica la Release según la marca del commit. Firma fija con los Secrets `KEYSTORE_B64` y `KEYSTORE_PASS` (el alias se detecta solo).
+- Cómo se prueba: en el celular y las 2 tablets. En el entorno de Claude no hay SDK de Android: solo se revisa la sintaxis con el compilador de Kotlin de Gradle.
+- Releases: según `ESTANDAR-VERSIONES.md` del repo home (`[major]` / `[minor]` / `[patch]` / `[skip release]` en el commit).
