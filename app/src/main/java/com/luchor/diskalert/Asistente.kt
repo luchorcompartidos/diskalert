@@ -29,7 +29,7 @@ class Asistente : AccessibilityService() {
         var paso = 0
         var scrolls = 0
         var ficha: String? = null      // paquete de la pantalla de Ajustes donde se encontró el botón
-        var cache = 0L                 // caché medida antes de borrarla (para el total aproximado)
+        @Volatile var cache = 0L       // caché medida antes de borrarla (para el total aproximado)
         var vistaDesde = 0L            // cuándo apareció la ficha (se espera a que cargue antes de deslizar)
         var haciaAtras = false         // ya llegó al final deslizando: ahora busca hacia arriba
         var ultimo = 0L                // último toque o deslizamiento (Play Store)
@@ -90,6 +90,7 @@ class Asistente : AccessibilityService() {
             rutina.add(GMS to AccionApp.LIMPIAR)
             rutina.add(PLAY to AccionApp.PLAY)
             rutinaNotas.clear()
+            rutinaHechas = 0; rutinaBytes = 0
             rutinaActiva = true
             Registro.agregar(a, "Rutina «Destrabar Play Store»: empieza")
             siguienteRutina(a.applicationContext)
@@ -100,6 +101,7 @@ class Asistente : AccessibilityService() {
             rutinaActiva = false
             rutina.clear()
             tarea = null
+            anotarRutina(ctx)
             Registro.agregar(ctx, "Rutina «Destrabar Play Store»: cortada ($motivo)")
         }
 
@@ -109,11 +111,15 @@ class Asistente : AccessibilityService() {
             if (s == null) { cortarRutina(ctx, "se desactivó el asistente"); return }
             if (rutina.isEmpty()) {
                 rutinaActiva = false
+                anotarRutina(ctx)
                 Registro.agregar(ctx, "Rutina «Destrabar Play Store»: terminó" + (if (rutinaNotas.isEmpty()) "" else " — " + rutinaNotas.joinToString("; ")))
                 return
             }
             val (pkg, accion) = rutina.removeFirst()
-            tarea = Tarea(pkg, accion, null)
+            val nueva = Tarea(pkg, accion, null)
+            // Para el total de espacio liberado: se mide la caché mientras se abre la ficha.
+            if (accion == AccionApp.LIMPIAR) Thread { nueva.cache = try { Medidor.tamanio(ctx, pkg)?.cache ?: 0L } catch (e: Throwable) { 0L } }.start()
+            tarea = nueva
             s.arrancar()
             try {
                 val i = if (accion == AccionApp.PLAY)
@@ -125,6 +131,14 @@ class Asistente : AccessibilityService() {
                 rutinaNotas.add("no se pudo abrir ${if (accion == AccionApp.PLAY) "Play Store" else Medidor.nombreApp(ctx, pkg)}")
                 siguienteRutina(ctx)
             }
+        }
+
+        @Volatile var rutinaHechas = 0
+        @Volatile var rutinaBytes = 0L
+
+        private fun anotarRutina(ctx: Context) {
+            if (rutinaHechas > 0) Liberado.agregar(ctx, "Destrabar Play Store", TipoLiberado.CACHE, rutinaHechas, rutinaBytes)
+            rutinaHechas = 0; rutinaBytes = 0
         }
 
         // ---------------------------------------------------------- Borrado de caché (una app o en lote)
@@ -164,6 +178,7 @@ class Asistente : AccessibilityService() {
             val texto = "Caché borrada en $loteHechas apps (≈ ${fmtBytes(loteBytes)})" +
                 (if (loteSalteadas > 0) "; $loteSalteadas sin poder" else "")
             Registro.agregar(ctx, texto)
+            Liberado.agregar(ctx, "Caché de apps", TipoLiberado.CACHE, loteHechas, loteBytes)
             if (volver) try {
                 ctx.startActivity(Intent(ctx, AppsActivity::class.java).putExtra("resultado", texto)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
@@ -336,7 +351,10 @@ class Asistente : AccessibilityService() {
             val habilitado = borrar.isEnabled
             val ok = !habilitado || clic(borrar)          // deshabilitado = ya estaba en 0
             t.paso = 2
-            if (ok) { loteHechas++; if (habilitado) loteBytes += t.cache }
+            if (ok) {
+                if (rutinaActiva) { rutinaHechas++; if (habilitado) rutinaBytes += t.cache }
+                else { loteHechas++; if (habilitado) loteBytes += t.cache }
+            }
             h.postDelayed({ fin(t, ok, null) }, 700)
             return
         }

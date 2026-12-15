@@ -176,7 +176,7 @@ object Motor {
                 false
             }
             else -> {
-                val (n, b) = ejecutar(ctx, c, r.accion, "Regla «${r.nombre}» (automático)")
+                val (n, b) = ejecutar(ctx, c, r.accion, "Regla «${r.nombre}» (automático)", "Regla «${r.nombre}»")
                 if (n > 0) Avisos.reglaHecha(ctx, r, n, b)
                 n > 0
             }
@@ -184,20 +184,21 @@ object Motor {
     }
 
     /** Borra o manda a la papelera. Devuelve (cantidad, bytes). */
-    fun ejecutar(ctx: Context, archivos: List<Archivo>, accion: Accion, origen: String): Pair<Int, Long> {
+    fun ejecutar(ctx: Context, archivos: List<Archivo>, accion: Accion, origen: String, opcion: String = origen): Pair<Int, Long> {
         var n = 0
         var b = 0L
         var fallos = 0
         val rutas = ArrayList<String>()
         for (a in archivos) {
             val f = File(a.path)
-            val ok = if (accion == Accion.PAPELERA) Papelera.mover(ctx, f) else f.delete()
+            val ok = if (accion == Accion.PAPELERA) Papelera.mover(ctx, f, opcion) else f.delete()
             if (ok) { n++; b += a.bytes; rutas.add(a.path) } else fallos++
         }
         Papelera.guardar(ctx)
         if (rutas.isNotEmpty()) try { MediaScannerConnection.scanFile(ctx, rutas.toTypedArray(), null, null) } catch (e: Exception) { }
         val extra = if (fallos > 0) " ($fallos no se pudieron)" else ""
         Registro.agregar(ctx, "$origen: ${accion.verbo} $n archivos (${fmtBytes(b)})$extra")
+        Liberado.agregar(ctx, opcion, if (accion == Accion.PAPELERA) TipoLiberado.PAPELERA else TipoLiberado.DEFINITIVO, n, b)
         return n to b
     }
 }

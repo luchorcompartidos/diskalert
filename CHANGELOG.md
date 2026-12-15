@@ -1,5 +1,6 @@
 # CHANGELOG — DiskAlert
 
+- v0.0.11 (2026-12-15): «Espacio liberado»: cuánto se liberó desde cada opción (reglas, explorador, visor, caché de apps, rutina Play Store), con lo mandado a la papelera aparte; vista por período (día, semana, mes) abierta por opción.
 - v0.0.10 (2026-12-15): explorador: visor a pantalla completa (⤢ o mantener apretado) con tamaño, fecha y carpeta, pasar al anterior/siguiente, ampliar con dos dedos o doble toque, y Seleccionar, Papelera, Borrar, Compartir, Abrir con y Excluir sin salir de la vista; girar la pantalla ya no vuelve a buscar los archivos.
 - v0.0.9 (2026-12-15): rutina Play Store: en «Administrar dispositivo y apps» espera reintentando cada 2 s hasta que aparezca «Ver detalles» y desliza solo en la lista que abre ese vínculo.
 - v0.0.8 (2026-12-15): rutina Play Store: entra a «Mis apps y juegos» desde el menú del perfil (busca en todas las ventanas, toque por gesto si hace falta, atajo de Play Store como respaldo) y desliza la lista hasta abajo de todo.

@@ -55,6 +55,7 @@
         <activity android:name=".AppsActivity" android:exported="false"
             android:launchMode="singleTop" />
         <activity android:name=".PapeleraActivity" android:exported="false" />
+        <activity android:name=".LiberadoActivity" android:exported="false" />
         <activity android:name=".RegistroActivity" android:exported="false" />
         <activity android:name=".AjustesActivity" android:exported="false" />
 

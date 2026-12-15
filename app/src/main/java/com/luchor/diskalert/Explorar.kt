@@ -241,14 +241,14 @@ class ExplorarActivity : Pantalla() {
             seleccionado = { it.path in seleccion },
             alternar = { a -> if (!seleccion.add(a.path)) seleccion.remove(a.path); refrescarGrilla() },
             // La papelera se puede deshacer: va sin preguntar. Borrar definitivamente pide confirmación.
-            borrar = { a, acc, listo -> volverA = grilla.firstVisiblePosition; aplicar(listOf(a), acc, acc == Accion.DEFINITIVO, listo) },
+            borrar = { a, acc, listo -> volverA = grilla.firstVisiblePosition; aplicar(listOf(a), acc, acc == Accion.DEFINITIVO, listo, "Explorador (visor)") },
             excluir = { a, listo -> volverA = grilla.firstVisiblePosition; excluir(listOf(a), listo) },
             alCerrar = { p -> if (periodo != null && p < enPeriodo.size &&
                     (p < grilla.firstVisiblePosition || p > grilla.lastVisiblePosition)) grilla.setSelection(p) }
         ).abrir(pos)
     }
 
-    private fun aplicar(lista: List<Archivo>, accion: Accion, preguntar: Boolean = true, despues: () -> Unit = {}) {
+    private fun aplicar(lista: List<Archivo>, accion: Accion, preguntar: Boolean = true, despues: () -> Unit = {}, opcion: String = "Explorador") {
         if (lista.isEmpty()) { aviso("No hay nada seleccionado"); return }
         val b = lista.sumOf { it.bytes }
         val (tit, msg, si) = if (accion == Accion.PAPELERA)
@@ -257,7 +257,7 @@ class ExplorarActivity : Pantalla() {
         val hacer = {
             var res = 0 to 0L
             resumen.text = "Trabajando…"
-            enSegundoPlano({ res = Motor.ejecutar(this, lista, accion, "Explorador") }) {
+            enSegundoPlano({ res = Motor.ejecutar(this, lista, accion, opcion, opcion) }) {
                 aviso("Listo: ${res.first} archivos (${fmtBytes(res.second)})")
                 val quitados = lista.map { it.path }.toSet()
                 todos = todos.filter { it.path !in quitados }

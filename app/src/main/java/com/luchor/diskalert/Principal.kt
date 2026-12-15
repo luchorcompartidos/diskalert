@@ -115,6 +115,7 @@ class MainActivity : Pantalla() {
         boton("Apps y caché") { startActivity(Intent(this, AppsActivity::class.java)) }
         boton("Reglas de borrado (${Datos.reglas.size})") { startActivity(Intent(this, ReglasActivity::class.java)) }
         boton("Papelera (${fmtBytes(Papelera.total())})") { startActivity(Intent(this, PapeleraActivity::class.java)) }
+        boton("Espacio liberado") { startActivity(Intent(this, LiberadoActivity::class.java)) }
         boton("Registro") { startActivity(Intent(this, RegistroActivity::class.java)) }
         boton("Ajustes, permisos y versión") { startActivity(Intent(this, AjustesActivity::class.java)) }
         texto("DiskAlert ${versionApp(this)}", col, 12f)

@@ -166,7 +166,7 @@ class VistaPreviaActivity : Pantalla() {
         boton(if (r.accion == Accion.PAPELERA) "Aplicar: mandar a la papelera" else "Aplicar: borrar definitivamente") {
             val hacer = {
                 var res = 0 to 0L
-                enSegundoPlano({ res = Motor.ejecutar(this, lista, r.accion, "Regla «${r.nombre}» (confirmada)") }) {
+                enSegundoPlano({ res = Motor.ejecutar(this, lista, r.accion, "Regla «${r.nombre}» (confirmada)", "Regla «${r.nombre}»") }) {
                     aviso("Listo: ${res.first} archivos (${fmtBytes(res.second)})")
                     finish()
                 }
