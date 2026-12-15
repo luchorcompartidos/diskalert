@@ -30,6 +30,8 @@ class Asistente : AccessibilityService() {
         var scrolls = 0
         var ficha: String? = null      // paquete de la pantalla de Ajustes donde se encontró el botón
         var cache = 0L                 // caché medida antes de borrarla (para el total aproximado)
+        var vistaDesde = 0L            // cuándo apareció la ficha (se espera a que cargue antes de deslizar)
+        var haciaAtras = false         // ya llegó al final deslizando: ahora busca hacia arriba
     }
 
     companion object {
@@ -178,6 +180,7 @@ class Asistente : AccessibilityService() {
     private fun paso() {
         val t = tarea ?: return
         if (System.currentTimeMillis() - t.desde > ESPERA) {
+            diagnostico(t)
             fin(t, false, "No se encontró el botón a tiempo: hacelo a mano en la ficha.")
             return
         }
@@ -282,7 +285,54 @@ class Asistente : AccessibilityService() {
 
     // ------------------------------------------------------------------ Utilidades de nodos
 
+    private fun normal(c: CharSequence?): String =
+        java.text.Normalizer.normalize(c?.toString() ?: "", java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "").replace('\u00A0', ' ').lowercase().trim()
+
+    /** Textos visibles en la pantalla (para el diagnóstico). */
+    private fun textos(root: AccessibilityNodeInfo, max: Int): List<String> {
+        val out = ArrayList<String>()
+        val pila = ArrayList<AccessibilityNodeInfo>(); pila.add(root)
+        var vistos = 0
+        while (pila.isNotEmpty() && out.size < max && vistos < 2000) {
+            val n = pila.removeAt(0); vistos++
+            val t = (n.text ?: n.contentDescription)?.toString()?.trim()
+            if (!t.isNullOrEmpty() && t !in out) out.add(t)
+            for (i in 0 until n.childCount) n.getChild(i)?.let { pila.add(it) }
+        }
+        return out
+    }
+
+    /** Si no encontró el botón, anota qué veía (para sumar el texto de ese equipo en las listas T_…). */
+    private fun diagnostico(t: Tarea) {
+        try {
+            val r = rootInActiveWindow
+            val ventana = r?.packageName?.toString() ?: "?"
+            val vistos = if (r != null) textos(r, 40).joinToString(" | ") else "(sin pantalla)"
+            Registro.agregar(applicationContext, "Asistente (${t.accion.name.lowercase()}, ${Medidor.nombreApp(this, t.pkg)}): no encontró el botón en el paso ${t.paso}. Pantalla $ventana: $vistos")
+        } catch (x: Throwable) { }
+    }
+
     private fun buscar(root: AccessibilityNodeInfo, textos: List<String>): AccessibilityNodeInfo? {
+        rapido(root, textos)?.let { return it }
+        // Recorrido completo comparando sin acentos ni mayúsculas (algunos equipos no responden bien a la búsqueda rápida).
+        val buscados = textos.map { normal(it) }
+        var empieza: AccessibilityNodeInfo? = null
+        val pila = ArrayList<AccessibilityNodeInfo>(); pila.add(root)
+        var vistos = 0
+        while (pila.isNotEmpty() && vistos < 2000) {
+            val n = pila.removeAt(pila.size - 1); vistos++
+            val t = normal(n.text ?: n.contentDescription)
+            if (t.isNotEmpty() && !t.contains("datos") && !t.contains("liberar")) {
+                if (buscados.any { t == it }) return n
+                if (empieza == null && buscados.any { t.startsWith(it) }) empieza = n
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { pila.add(it) }
+        }
+        return empieza
+    }
+
+    private fun rapido(root: AccessibilityNodeInfo, textos: List<String>): AccessibilityNodeInfo? {
         for (t in textos) {
             val l = try { root.findAccessibilityNodeInfosByText(t) } catch (x: Exception) { null } ?: continue
             // Primero coincidencia exacta (sin mayúsculas); después la que empieza igual.
@@ -314,10 +364,18 @@ class Asistente : AccessibilityService() {
         return false
     }
 
+    /** Desliza la ficha buscando el botón: espera a que cargue, baja hasta el final y después sube. */
     private fun desplazar(t: Tarea, root: AccessibilityNodeInfo) {
-        if (t.scrolls >= 4) return
+        val ahora = System.currentTimeMillis()
+        if (t.vistaDesde == 0L) t.vistaDesde = ahora
+        if (ahora - t.vistaDesde < 1500) return
+        if (t.scrolls >= 14) return
         val s = desplazable(root, 0) ?: return
-        if (s.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) t.scrolls++
+        if (!t.haciaAtras) {
+            if (t.scrolls < 6 && s.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) { t.scrolls++; return }
+            t.haciaAtras = true
+        }
+        if (s.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) t.scrolls++ else t.scrolls = 14
     }
 
     private fun desplazable(n: AccessibilityNodeInfo, prof: Int): AccessibilityNodeInfo? {

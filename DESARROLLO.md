@@ -13,21 +13,21 @@
 | URL publicada | — (APK: https://github.com/luchorcompartidos/diskalert/releases/latest/download/diskalert.apk) |
 | Tipo | Android APK (Kotlin nativo, sin librerías, pantallas armadas con código) |
 | Estado | Prototipo |
-| Última versión (Release) | v0.0.4 — 2026-12-15 |
+| Última versión (Release) | v0.0.5 — 2026-12-15 |
 | Se conecta con | ninguno (solo GitHub para buscar versión nueva) |
 | Dispositivos viejos (Android 5/6) | Sí |
 | Guías del repo home que aplican | ESTANDAR-VERSIONES.md (sección APK nativo), APK-DISPOSITIVOS-VIEJOS.md (sección 7, Kotlin) |
 
 ## 2. Etapa actual
-**Etapa 1 — Versión completa inicial (v0.0.1–v0.0.4)**
+**Etapa 1 — Versión completa inicial (v0.0.1–v0.0.5)**
 - Objetivo: alertas de espacio por umbrales (aviso / alerta) y velocidad de crecimiento; focos (backups y archivos de WhatsApp, caché de apps, una app, cámara, capturas, carpeta); explorador por períodos; reglas de auto-borrado; papelera propia.
 - En curso: primera compilación en GitHub Actions y pruebas en los 3 equipos.
 
 ## 3. Pendientes (en orden: el primero es la próxima tarea)
-1. Probar v0.0.4 en el celular (Android 15) y en las 2 tablets — listo cuando: instala, abre, da permisos, mide almacenamiento, WhatsApp, cámara, capturas y apps, una regla en «Simulación» avisa, y con el asistente activado: una vigilancia «App en ejecución» avisa al salir de la app, «Forzar detención» de la notificación la detiene sola tocar una app en «Apps y caché» borra su caché sola, y el botón de lote borra la de las apps que pasan X MB y vuelve a DiskAlert con el total.
+1. Probar v0.0.5 en el celular (Android 15) y en las 2 tablets — listo cuando: instala, abre, da permisos, mide almacenamiento, WhatsApp, cámara, capturas y apps, una regla en «Simulación» avisa, y con el asistente activado: una vigilancia «App en ejecución» avisa al salir de la app, «Forzar detención» de la notificación la detiene sola tocar una app en «Apps y caché» borra su caché sola, y el botón de lote borra la de las apps que pasan X MB y vuelve a DiskAlert con el total.
 2. Actualizador dentro de la app (como Recordatorios/ANote: bajar e instalar desde el aviso). Hoy «Buscar versión nueva» abre el navegador.
 3. Evaluar integrarla como módulo de otra app (diskcompare): el núcleo (Modelo, Medidor, Motor, Papelera) no depende de las pantallas.
-- Dudas abiertas: textos/ids de los botones de Ajustes en cada equipo (Motorola Android 15, tablets 5 y 6) para el asistente; si alguno no lo encuentra, sumar su texto en `Asistente.kt` (listas `T_…`). Tamaño de apps en Android 5/6 usa `getPackageSizeInfo` (oculto) por reflexión: confirmar que mide en las tablets.
+- Dudas abiertas: textos/ids de los botones de Ajustes en cada equipo (Motorola Android 15, tablets 5 y 6) para el asistente; si alguno no lo encuentra, el Registro anota «Asistente (…): no encontró el botón… Pantalla …» con los textos que veía: sumar ese texto en `Asistente.kt` (listas `T_…`). Caso NoteIn (v0.0.4): deslizaba hasta abajo sin entrar a «Almacenamiento y caché». Tamaño de apps en Android 5/6 usa `getPackageSizeInfo` (oculto) por reflexión: confirmar que mide en las tablets.
 
 ## 4. Decisiones vigentes
 - 2026-12-14 Nombre DiskAlert (repo diskalert); app independiente, núcleo separado de las pantallas para integrarla después a otra app.
