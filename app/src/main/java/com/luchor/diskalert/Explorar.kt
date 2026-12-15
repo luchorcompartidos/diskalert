@@ -209,9 +209,10 @@ class ExplorarActivity : Pantalla() {
                 if (!seleccion.add(p)) seleccion.remove(p)
                 refrescarGrilla()
             }
-            setOnItemLongClickListener { _, _, pos, _ -> detalle(enPeriodo[pos]); true }
+            setOnItemLongClickListener { _, _, pos, _ -> verGrande(pos); true }
         }
         contenido.addView(grilla)
+        if (volverA > 0) { grilla.setSelection(volverA.coerceAtMost(enPeriodo.size - 1)); volverA = 0 }
         actualizarResumen()
     }
 
@@ -225,26 +226,35 @@ class ExplorarActivity : Pantalla() {
         val k = periodo ?: return
         val sel = seleccionados()
         resumen.text = "${etiqueta(k)}: ${enPeriodo.size} archivos · ${fmtBytes(enPeriodo.sumOf { it.bytes })}" +
-            (if (sel.isNotEmpty()) "\nSeleccionados: ${sel.size} · ${fmtBytes(sel.sumOf { it.bytes })}" else "\nTocá para seleccionar; mantené apretado para ver el detalle.")
+            (if (sel.isNotEmpty()) "\nSeleccionados: ${sel.size} · ${fmtBytes(sel.sumOf { it.bytes })}" else "\nTocá para seleccionar; tocá ⤢ o mantené apretado para verlo en grande.")
     }
 
     private fun seleccionados() = enPeriodo.filter { it.path in seleccion }
 
-    private fun detalle(a: Archivo) {
-        AlertDialog.Builder(this).setTitle(a.nombre)
-            .setMessage("${a.path}\n\n${fmtFecha(a.fecha)} · ${fmtBytes(a.bytes)}")
-            .setPositiveButton("OK", null)
-            .setNeutralButton("Excluir") { _, _ -> excluir(listOf(a)) }
-            .show()
+    /** Primer archivo visible de la grilla, para volver al mismo lugar después de redibujarla. */
+    private var volverA = 0
+
+    /** Visor a pantalla completa (ver Visor.kt): tamaño, fecha y acciones sin salir de la vista grande. */
+    private fun verGrande(pos: Int) {
+        Visor(this,
+            lista = { if (periodo == null) emptyList() else enPeriodo },
+            seleccionado = { it.path in seleccion },
+            alternar = { a -> if (!seleccion.add(a.path)) seleccion.remove(a.path); refrescarGrilla() },
+            // La papelera se puede deshacer: va sin preguntar. Borrar definitivamente pide confirmación.
+            borrar = { a, acc, listo -> volverA = grilla.firstVisiblePosition; aplicar(listOf(a), acc, acc == Accion.DEFINITIVO, listo) },
+            excluir = { a, listo -> volverA = grilla.firstVisiblePosition; excluir(listOf(a), listo) },
+            alCerrar = { p -> if (periodo != null && p < enPeriodo.size &&
+                    (p < grilla.firstVisiblePosition || p > grilla.lastVisiblePosition)) grilla.setSelection(p) }
+        ).abrir(pos)
     }
 
-    private fun aplicar(lista: List<Archivo>, accion: Accion) {
+    private fun aplicar(lista: List<Archivo>, accion: Accion, preguntar: Boolean = true, despues: () -> Unit = {}) {
         if (lista.isEmpty()) { aviso("No hay nada seleccionado"); return }
         val b = lista.sumOf { it.bytes }
         val (tit, msg, si) = if (accion == Accion.PAPELERA)
             Triple("Mandar a la papelera", "¿Mandar ${lista.size} archivos (${fmtBytes(b)}) a la papelera? Se pueden restaurar durante ${Datos.diasPapelera} días.", "Mandar")
         else Triple("Borrar definitivamente", "¿Borrar ${lista.size} archivos (${fmtBytes(b)}) sin pasar por la papelera? No se puede deshacer.", "Borrar")
-        confirmar(tit, msg, si) {
+        val hacer = {
             var res = 0 to 0L
             resumen.text = "Trabajando…"
             enSegundoPlano({ res = Motor.ejecutar(this, lista, accion, "Explorador") }) {
@@ -254,11 +264,13 @@ class ExplorarActivity : Pantalla() {
                 seleccion.clear()
                 if (periodo != null && filtrados().none { clave(it.fecha) == periodo }) periodo = null
                 mostrar()
+                despues()
             }
         }
+        if (preguntar) confirmar(tit, msg, si) { hacer() } else hacer()
     }
 
-    private fun excluir(lista: List<Archivo>) {
+    private fun excluir(lista: List<Archivo>, despues: () -> Unit = {}) {
         if (lista.isEmpty()) { aviso("No hay nada seleccionado"); return }
         confirmar("Excluir", "DiskAlert no va a contar ni borrar estos ${lista.size} archivos (se puede deshacer en Ajustes).", "Excluir") {
             Datos.agregarExcluidos(this, lista.map { it.path })
@@ -266,7 +278,14 @@ class ExplorarActivity : Pantalla() {
             todos = todos.filter { it.path !in quitados }
             seleccion.clear()
             mostrar()
+            despues()
         }
+    }
+
+    /** Al girar la pantalla no se vuelve a buscar todo (configChanges en el manifiesto): solo se redibuja. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (periodo != null && !cargando) { volverA = grilla.firstVisiblePosition; mostrar() }
     }
 
     @Deprecated("Deprecated in Java")
@@ -280,7 +299,7 @@ class ExplorarActivity : Pantalla() {
         return super.onOptionsItemSelected(item)
     }
 
-    private class Celda(val img: ImageView, val txt: TextView, val chk: TextView)
+    private class Celda(val img: ImageView, val txt: TextView, val chk: TextView, val ver: TextView)
 
     private inner class Celdas(val lado: Int) : BaseAdapter() {
         override fun getCount() = enPeriodo.size
@@ -297,6 +316,7 @@ class ExplorarActivity : Pantalla() {
             c.chk.visibility = if (sel) View.VISIBLE else View.GONE
             c.img.alpha = if (sel) 0.5f else 1f
             if (media) Miniaturas.cargar(c.img, a.path, lado) else { c.img.tag = a.path; c.img.setImageDrawable(null) }
+            c.ver.setOnClickListener { verGrande(position) }
             return v
         }
 
@@ -319,7 +339,13 @@ class ExplorarActivity : Pantalla() {
                 setBackgroundColor(Color.parseColor("#E01E88E5"))
             }
             f.addView(chk, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.END))
-            f.tag = Celda(img, txt, chk)
+            // ⤢ = ver en grande (el resto de la celda sigue seleccionando).
+            val ver = TextView(this@ExplorarActivity).apply {
+                text = "⤢"; textSize = 18f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                setBackgroundColor(Color.parseColor("#90000000"))
+            }
+            f.addView(ver, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.TOP or Gravity.START))
+            f.tag = Celda(img, txt, chk, ver)
             return f
         }
     }
@@ -332,6 +358,8 @@ object Miniaturas {
     }
     private val pool = Executors.newFixedThreadPool(2)
     private val main = Handler(Looper.getMainLooper())
+
+    fun enCache(path: String): Bitmap? = cache.get(path)
 
     fun cargar(iv: ImageView, path: String, lado: Int) {
         iv.tag = path

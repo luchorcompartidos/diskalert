@@ -50,6 +50,7 @@
             android:windowSoftInputMode="adjustResize" />
         <activity android:name=".VistaPreviaActivity" android:exported="false" />
         <activity android:name=".ExplorarActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:windowSoftInputMode="stateHidden" />
         <activity android:name=".AppsActivity" android:exported="false"
             android:launchMode="singleTop" />
