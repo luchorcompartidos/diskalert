@@ -13,18 +13,18 @@
 | URL publicada | — (APK: https://github.com/luchorcompartidos/diskalert/releases/latest/download/diskalert.apk) |
 | Tipo | Android APK (Kotlin nativo, sin librerías, pantallas armadas con código) |
 | Estado | Prototipo |
-| Última versión (Release) | v0.0.1 — 2026-12-14 (primera; falta probarla) |
+| Última versión (Release) | v0.0.2 — 2026-12-15 |
 | Se conecta con | ninguno (solo GitHub para buscar versión nueva) |
 | Dispositivos viejos (Android 5/6) | Sí |
 | Guías del repo home que aplican | ESTANDAR-VERSIONES.md (sección APK nativo), APK-DISPOSITIVOS-VIEJOS.md (sección 7, Kotlin) |
 
 ## 2. Etapa actual
-**Etapa 1 — Versión completa inicial (v0.0.1)**
+**Etapa 1 — Versión completa inicial (v0.0.1–v0.0.2)**
 - Objetivo: alertas de espacio por umbrales (aviso / alerta) y velocidad de crecimiento; focos (backups y archivos de WhatsApp, caché de apps, una app, cámara, capturas, carpeta); explorador por períodos; reglas de auto-borrado; papelera propia.
 - En curso: primera compilación en GitHub Actions y pruebas en los 3 equipos.
 
 ## 3. Pendientes (en orden: el primero es la próxima tarea)
-1. Probar v0.0.1 en el celular (Android 15) y en las 2 tablets — listo cuando: instala, abre, da permisos, mide almacenamiento, WhatsApp, cámara, capturas y apps, y una regla en «Simulación» avisa.
+1. Probar v0.0.2 en el celular (Android 15) y en las 2 tablets — listo cuando: instala, abre, da permisos, mide almacenamiento, WhatsApp, cámara, capturas y apps, y una regla en «Simulación» avisa.
 2. Actualizador dentro de la app (como Recordatorios/ANote: bajar e instalar desde el aviso). Hoy «Buscar versión nueva» abre el navegador.
 3. Evaluar integrarla como módulo de otra app (diskcompare): el núcleo (Modelo, Medidor, Motor, Papelera) no depende de las pantallas.
 - Dudas abiertas: tamaño de apps en Android 5/6 usa `getPackageSizeInfo` (oculto) por reflexión: confirmar que mide en las tablets.
