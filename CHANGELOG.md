@@ -1,5 +1,6 @@
 # CHANGELOG — DiskAlert
 
+- v0.0.6 (2026-12-15): «Apps y caché»: arriba las apps con caché de 30 MB o más (configurable en Ajustes); el resto, abajo, agrupado por categoría y colapsable, con «Borrar» la caché de toda la categoría en una acción.
 - v0.0.5 (2026-12-15): asistente: espera a que cargue la ficha antes de deslizar, desliza hacia abajo y después hacia arriba, busca sin acentos ni mayúsculas y, si no encuentra el botón, anota en el Registro los textos que veía.
 - v0.0.4 (2026-12-15): con el asistente, tocar una app borra su caché sola (toca «Borrar memoria caché»); botón para borrar en lote la caché de las apps que pasan X MB.
 - v0.0.3 (2026-12-15): vigilancia «Una app en ejecución» con notificación «Forzar detención» en 1 toque; asistente de accesibilidad (forzar detención, ir directo a «Almacenamiento y caché», aviso al salir de la app); en «Apps y caché», tocar una app va directo a la caché y se vuelve a medir al regresar.

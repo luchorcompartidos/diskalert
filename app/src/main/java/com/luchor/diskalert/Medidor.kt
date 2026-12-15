@@ -8,6 +8,7 @@ import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.IPackageStatsObserver
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.PackageStats
 import android.net.Uri
@@ -24,7 +25,7 @@ class Archivo(val path: String, val bytes: Long, val fecha: Long) {
     val nombre: String get() = path.substringAfterLast('/')
 }
 
-class TamApp(val pkg: String, val nombre: String, val total: Long, val cache: Long)
+class TamApp(val pkg: String, val nombre: String, val total: Long, val cache: Long, val categoria: String = "Otras")
 
 class Medicion(
     val bytes: Long = 0,
@@ -151,8 +152,37 @@ object Medidor {
 
     fun tamanio(ctx: Context, pkg: String): TamApp? {
         val pm = ctx.packageManager
-        val nombre = try { pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString() } catch (e: Exception) { pkg }
-        return if (Build.VERSION.SDK_INT >= 26) tam26(ctx, pkg, nombre) else tamViejo(pm, pkg, nombre)
+        val info = try { pm.getApplicationInfo(pkg, 0) } catch (e: Exception) { null }
+        val nombre = try { info?.loadLabel(pm)?.toString() } catch (e: Exception) { null } ?: pkg
+        val t = if (Build.VERSION.SDK_INT >= 26) tam26(ctx, pkg, nombre) else tamViejo(pm, pkg, nombre)
+        return t?.let { TamApp(it.pkg, it.nombre, it.total, it.cache, categoria(info)) }
+    }
+
+    /**
+     * Categoría de la app. Android 8+ trae la que declara la app (Juegos, Social, etc.); si no declara
+     * ninguna (o en Android 5–7.1) se separa en «Sistema» u «Otras». Juegos también en Android 5–7.1.
+     */
+    @Suppress("DEPRECATION")
+    fun categoria(info: ApplicationInfo?): String {
+        if (info == null) return "Otras"
+        if (Build.VERSION.SDK_INT >= 26) categoria26(info)?.let { return it }
+        else if ((info.flags and ApplicationInfo.FLAG_IS_GAME) != 0) return "Juegos"
+        val sistema = (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+        return if (sistema) "Sistema" else "Otras"
+    }
+
+    @TargetApi(26)
+    private fun categoria26(info: ApplicationInfo): String? = when (info.category) {
+        0 -> "Juegos"
+        1 -> "Audio y música"
+        2 -> "Video"
+        3 -> "Fotos e imágenes"
+        4 -> "Redes sociales y mensajería"
+        5 -> "Noticias y revistas"
+        6 -> "Mapas y navegación"
+        7 -> "Productividad"
+        8 -> "Accesibilidad"
+        else -> null
     }
 
     @TargetApi(26)

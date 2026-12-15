@@ -2,11 +2,18 @@ package com.luchor.diskalert
 
 import android.Manifest
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -16,7 +23,7 @@ class AppsActivity : Pantalla() {
     private var lista: List<TamApp> = emptyList()
     private var cargado = false
     private var volverDe: String? = null      // app cuya caché se fue a borrar: se vuelve a medir al regresar
-    private val UMBRALES = listOf(10, 50, 100, 200, 500)
+    private val abiertas = HashSet<String>()   // categorías desplegadas (se recuerdan mientras la pantalla está abierta)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,7 +74,7 @@ class AppsActivity : Pantalla() {
         enSegundoPlano({ l = Medidor.apps(this) }) { lista = l; cargado = true; dibujar() }
     }
 
-    private fun umbral(): Int = getSharedPreferences("ajustes", MODE_PRIVATE).getInt("umbralCacheMb", 50)
+    private fun umbral(): Int = umbralCache(this)
 
     /** Borra la caché con el asistente; sin él, abre la ficha (como antes). */
     private fun borrarCache(apps: List<TamApp>) {
@@ -86,6 +93,18 @@ class AppsActivity : Pantalla() {
             .setNegativeButton("Cancelar", null).show()
     }
 
+    /** Pide confirmar y borra en lote la caché de varias apps (las que tienen caché). */
+    private fun borrarLote(apps: List<TamApp>, que: String) {
+        val conCache = apps.filter { it.cache > 0 }.sortedByDescending { it.cache }
+        if (conCache.isEmpty()) { aviso("Ninguna app de $que tiene caché para borrar"); return }
+        if (!Asistente.activado(this)) { pedirAsistente(); return }
+        confirmar("Borrar caché de $que", "Se van a abrir una por una las fichas de ${conCache.size} apps (≈ ${fmtBytes(conCache.sumOf { it.cache })}) y DiskAlert va a tocar «Borrar memoria caché» en cada una. No toques la pantalla hasta que vuelva a DiskAlert.", "Empezar") {
+            borrarCache(conCache)
+        }
+    }
+
+    private fun ordenar(l: List<TamApp>) = if (porCache) l.sortedByDescending { it.cache } else l.sortedByDescending { it.total }
+
     private fun dibujar() {
         nuevaColumna()
         texto("Caché total: ${fmtBytes(lista.sumOf { it.cache })} · ${lista.size} apps")
@@ -93,45 +112,86 @@ class AppsActivity : Pantalla() {
         texto(if (asis) "Tocá una app y DiskAlert borra su caché solo (entra a «Almacenamiento y caché» y toca «Borrar memoria caché»). Mantenela apretada para más opciones."
               else "Android no deja que otra app borre la caché: tocá una app para abrir su ficha (Almacenamiento → Borrar caché). Con el asistente activado, DiskAlert la borra solo. Mantenela apretada para más opciones.", col, 12f)
         if (!asis) boton("Activar el asistente (Accesibilidad)") { Asistente.abrirAjustes(this) }
-        val mb = umbral()
-        val grandes = lista.filter { it.cache >= mb * 1048576L }.sortedByDescending { it.cache }
-        selector("Borrar en lote la caché de las apps que pasen", UMBRALES, mb, { "$it MB" }) {
-            if (it != mb) { getSharedPreferences("ajustes", MODE_PRIVATE).edit().putInt("umbralCacheMb", it).apply(); dibujar() }
-        }
-        boton("Borrar caché de ${grandes.size} apps (≈ ${fmtBytes(grandes.sumOf { it.cache })})") {
-            if (grandes.isEmpty()) { aviso("Ninguna app pasa los $mb MB de caché"); return@boton }
-            if (!asis) { pedirAsistente(); return@boton }
-            confirmar("Borrar caché", "Se van a abrir una por una las fichas de ${grandes.size} apps y DiskAlert va a tocar «Borrar memoria caché» en cada una. No toques la pantalla hasta que vuelva a DiskAlert.", "Empezar") {
-                borrarCache(grandes)
-            }
-        }
         selector("Ordenar por", listOf(true, false), porCache, { if (it) "Caché" else "Tamaño total" }) { c ->
             if (c != porCache) { porCache = c; dibujar() }
         }
         boton("Volver a medir") { medir() }
-        val orden = if (porCache) lista.sortedByDescending { it.cache } else lista.sortedByDescending { it.total }
-        for (a in orden.take(200)) {
-            val c = tarjeta(0)
-            texto(a.nombre, c, 15f).setTypeface(null, android.graphics.Typeface.BOLD)
-            texto("Caché ${fmtBytes(a.cache)} · Total ${fmtBytes(a.total)}", c, 13f)
-            c.setOnClickListener { borrarCache(listOf(a)) }
-            c.setOnLongClickListener {
-                AlertDialog.Builder(this).setTitle(a.nombre)
-                    .setItems(arrayOf("Vigilar el tamaño de esta app", "Avisar cuando quede en ejecución",
-                        "Forzar detención", "Ir a «Almacenamiento y caché» (sin borrar)", "Abrir la ficha de la app")) { _, i ->
-                        when (i) {
-                            0, 1 -> startActivity(Intent(this, EditarVigilanciaActivity::class.java)
-                                .putExtra("objetivo", (if (i == 0) Objetivo.APP else Objetivo.EN_EJECUCION).name).putExtra("param", a.pkg))
-                            2 -> Asistente.ejecutar(this, a.pkg, AccionApp.FORZAR, null)
-                            3 -> { volverDe = a.pkg; Asistente.ejecutar(this, a.pkg, AccionApp.CACHE, null) }
-                            else -> Medidor.abrirFichaApp(this, a.pkg)
-                        }
-                    }.show()
-                true
+
+        // ---- Apps con caché grande (≥ umbral, configurable en Ajustes)
+        val mb = umbral()
+        val limite = mb * 1048576L
+        val grandes = ordenar(lista.filter { it.cache >= limite })
+        val resto = lista.filter { it.cache < limite }
+        titulo("Caché de $mb MB o más · ${grandes.size} apps (≈ ${fmtBytes(grandes.sumOf { it.cache })})")
+        texto("El tamaño se cambia en Ajustes → «Apps y caché».", col, 12f).setOnClickListener {
+            startActivity(Intent(this, AjustesActivity::class.java))
+        }
+        if (grandes.isEmpty()) texto("Ninguna app llega a $mb MB de caché.", col, 13f)
+        else {
+            boton("Borrar caché de estas ${grandes.size} apps") { borrarLote(grandes, "las apps de $mb MB o más") }
+            for (a in grandes.take(200)) tarjetaApp(a, col)
+        }
+
+        // ---- El resto, agrupado por categoría (colapsable, con borrado de toda la categoría)
+        titulo("Menos de $mb MB · ${resto.size} apps (≈ ${fmtBytes(resto.sumOf { it.cache })})")
+        if (resto.isEmpty()) return
+        texto("Tocá una categoría para ver sus apps. «Borrar» borra la caché de toda la categoría sin abrirla.", col, 12f)
+        val grupos = resto.groupBy { it.categoria }.entries.sortedByDescending { e -> e.value.sumOf { it.cache } }
+        for ((cat, apps) in grupos) {
+            val abierta = cat in abiertas
+            val fila = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setGravity(Gravity.CENTER_VERTICAL)
+                setBackgroundColor(colorNivel(-1))
+                setPadding(dp(8), dp(2), dp(4), dp(2))
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.setMargins(0, dp(6), 0, dp(2))
+                layoutParams = lp
             }
+            col.addView(fila)
+            val t = TextView(this).apply {
+                text = "${if (abierta) "▾" else "▸"} $cat\n${apps.size} apps · ≈ ${fmtBytes(apps.sumOf { it.cache })}"
+                textSize = 15f; setPadding(0, dp(8), 0, dp(8)); setTypeface(null, Typeface.BOLD)
+                setOnClickListener { if (abierta) abiertas.remove(cat) else abiertas.add(cat); dibujar() }
+            }
+            fila.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val b = Button(this).apply {
+                text = "Borrar"; isAllCaps = false
+                isEnabled = apps.any { it.cache > 0 }
+                setOnClickListener { borrarLote(apps, "«$cat»") }
+            }
+            fila.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            if (abierta) for (a in ordenar(apps)) tarjetaApp(a, col)
+        }
+    }
+
+    private fun tarjetaApp(a: TamApp, padre: ViewGroup) {
+        val c = tarjeta(0, padre)
+        texto(a.nombre, c, 15f).setTypeface(null, Typeface.BOLD)
+        texto("Caché ${fmtBytes(a.cache)} · Total ${fmtBytes(a.total)}", c, 13f)
+        c.setOnClickListener { borrarCache(listOf(a)) }
+        c.setOnLongClickListener {
+            AlertDialog.Builder(this).setTitle(a.nombre)
+                .setItems(arrayOf("Vigilar el tamaño de esta app", "Avisar cuando quede en ejecución",
+                    "Forzar detención", "Ir a «Almacenamiento y caché» (sin borrar)", "Abrir la ficha de la app")) { _, i ->
+                    when (i) {
+                        0, 1 -> startActivity(Intent(this, EditarVigilanciaActivity::class.java)
+                            .putExtra("objetivo", (if (i == 0) Objetivo.APP else Objetivo.EN_EJECUCION).name).putExtra("param", a.pkg))
+                        2 -> Asistente.ejecutar(this, a.pkg, AccionApp.FORZAR, null)
+                        3 -> { volverDe = a.pkg; Asistente.ejecutar(this, a.pkg, AccionApp.CACHE, null) }
+                        else -> Medidor.abrirFichaApp(this, a.pkg)
+                    }
+                }.show()
+            true
         }
     }
 }
+
+/** Caché a partir de la cual una app va arriba en «Apps y caché» (MB). Se cambia en Ajustes. */
+val OPCIONES_UMBRAL_CACHE = listOf(5, 10, 20, 30, 50, 100, 200, 500)
+fun umbralCache(ctx: Context): Int = ctx.getSharedPreferences("ajustes", Context.MODE_PRIVATE).getInt("umbralCacheGrandeMb", 30)
+fun guardarUmbralCache(ctx: Context, mb: Int) =
+    ctx.getSharedPreferences("ajustes", Context.MODE_PRIVATE).edit().putInt("umbralCacheGrandeMb", mb).apply()
 
 class PapeleraActivity : Pantalla() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -229,6 +289,11 @@ class AjustesActivity : Pantalla() {
         if (!asis) {
             boton("Activar el asistente") { Asistente.abrirAjustes(this) }
             if (Build.VERSION.SDK_INT >= 33) texto("Si Android dice «Configuración restringida»: Ajustes → Apps → DiskAlert → menú ⋮ → «Permitir configuración restringida», y volvé a activarlo.", col, 12f)
+        }
+
+        titulo("Apps y caché")
+        selector("Arriba van las apps con caché de al menos (el resto se agrupa por categoría)", OPCIONES_UMBRAL_CACHE, umbralCache(this), { "$it MB" }) {
+            if (it != umbralCache(this)) guardarUmbralCache(this, it)
         }
 
         titulo("Auto-borrado")
