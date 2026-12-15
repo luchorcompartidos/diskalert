@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DiskAlert</string>
-    <string name="asistente_nombre">DiskAlert: forzar detención y caché en 1 toque</string>
-    <string name="asistente_desc">Solo actúa cuando lo pedís desde DiskAlert: abre la ficha de la app y toca «Forzar detención» (y «Aceptar») o entra a «Almacenamiento y caché». También detecta cuándo salís de una app que vigilás para avisarte si quedó en ejecución. No lee ni guarda lo que escribís.</string>
+    <string name="asistente_nombre">DiskAlert: borrar caché y forzar detención</string>
+    <string name="asistente_desc">Solo actúa cuando lo pedís desde DiskAlert: abre la ficha de la app y toca «Forzar detención» (y «Aceptar»), o entra a «Almacenamiento y caché» y toca «Borrar memoria caché» (nunca «Borrar datos»). También detecta cuándo salís de una app que vigilás para avisarte si quedó en ejecución. No lee ni guarda lo que escribís.</string>
 </resources>

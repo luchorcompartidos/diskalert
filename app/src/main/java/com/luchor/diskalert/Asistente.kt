@@ -20,7 +20,7 @@ import android.widget.Toast
 // vigilada y quedó en ejecución.
 // ---------------------------------------------------------------------------------------------
 
-enum class AccionApp { FORZAR, CACHE }
+enum class AccionApp { FORZAR, CACHE, LIMPIAR }
 
 class Asistente : AccessibilityService() {
 
@@ -29,6 +29,7 @@ class Asistente : AccessibilityService() {
         var paso = 0
         var scrolls = 0
         var ficha: String? = null      // paquete de la pantalla de Ajustes donde se encontró el botón
+        var cache = 0L                 // caché medida antes de borrarla (para el total aproximado)
     }
 
     companion object {
@@ -42,7 +43,51 @@ class Asistente : AccessibilityService() {
         private val T_ACEPTAR = listOf("Aceptar", "OK", "Forzar detención", "Forzar cierre", "Forzar parada", "Sí", "Force stop")
         private val T_ALMACENAMIENTO = listOf("Almacenamiento y caché", "Almacenamiento y memoria caché",
             "Almacenamiento", "Storage & cache", "Storage and cache", "Storage")
-        private val T_BORRAR_CACHE = listOf("Borrar caché", "Borrar memoria caché", "Vaciar caché", "Clear cache")
+        private val T_BORRAR_CACHE = listOf("Borrar memoria caché", "Borrar caché", "Borrar la caché", "Vaciar caché",
+            "Limpiar caché", "Clear cache")
+
+        // ---------------------------------------------------------- Borrado de caché (una app o en lote)
+        private val cola = ArrayDeque<Pair<String, Long>>()
+        @Volatile var loteActivo = false
+        private var loteHechas = 0
+        private var loteBytes = 0L
+        private var loteSalteadas = 0
+
+        /** Borra la caché de una o varias apps: abre cada ficha, entra a «Almacenamiento y caché» y toca «Borrar». */
+        fun limpiar(a: Activity, apps: List<Pair<String, Long>>) {
+            cola.clear()
+            cola.addAll(apps.filter { it.first != a.packageName })
+            loteHechas = 0; loteBytes = 0; loteSalteadas = 0
+            loteActivo = cola.isNotEmpty()
+            if (loteActivo) siguienteLimpieza(a.applicationContext)
+        }
+
+        fun siguienteLimpieza(ctx: Context) {
+            val s = instancia
+            if (s == null || cola.isEmpty()) { terminarLote(ctx); return }
+            val (pkg, cache) = cola.removeFirst()
+            tarea = Tarea(pkg, AccionApp.LIMPIAR, null).also { it.cache = cache }
+            s.arrancar()
+            try {
+                ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            } catch (e: Exception) { tarea = null; loteSalteadas++; siguienteLimpieza(ctx) }
+        }
+
+        /** Fin del lote (o corte): registro y vuelta a «Apps y caché» con el resultado. */
+        fun terminarLote(ctx: Context, volver: Boolean = true) {
+            if (!loteActivo) return
+            loteActivo = false
+            cola.clear()
+            if (tarea?.accion == AccionApp.LIMPIAR) tarea = null
+            val texto = "Caché borrada en $loteHechas apps (≈ ${fmtBytes(loteBytes)})" +
+                (if (loteSalteadas > 0) "; $loteSalteadas sin poder" else "")
+            Registro.agregar(ctx, texto)
+            if (volver) try {
+                ctx.startActivity(Intent(ctx, AppsActivity::class.java).putExtra("resultado", texto)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            } catch (e: Exception) { }
+        }
 
         /** El asistente está activado en Accesibilidad. */
         fun activado(ctx: Context): Boolean {
@@ -143,6 +188,7 @@ class Asistente : AccessibilityService() {
         when (t.accion) {
             AccionApp.FORZAR -> forzar(t, root, paqueteVentana)
             AccionApp.CACHE -> cache(t, root, paqueteVentana)
+            AccionApp.LIMPIAR -> limpiarCache(t, root, paqueteVentana)
         }
     }
 
@@ -197,10 +243,34 @@ class Asistente : AccessibilityService() {
         }
     }
 
+    /** Borrado de caché: entra a «Almacenamiento y caché» y toca «Borrar memoria caché» (nunca «Borrar datos»). */
+    private fun limpiarCache(t: Tarea, root: AccessibilityNodeInfo, ventana: String) {
+        if (t.paso >= 2 || ventana == t.pkg) return
+        val borrar = buscar(root, T_BORRAR_CACHE)
+        if (borrar != null) {
+            val habilitado = borrar.isEnabled
+            val ok = !habilitado || clic(borrar)          // deshabilitado = ya estaba en 0
+            t.paso = 2
+            if (ok) { loteHechas++; if (habilitado) loteBytes += t.cache }
+            h.postDelayed({ fin(t, ok, null) }, 700)
+            return
+        }
+        if (t.paso == 0) {
+            val b = buscar(root, T_ALMACENAMIENTO)
+            if (b == null) { desplazar(t, root); return }
+            if (clic(b)) t.paso = 1
+        }
+    }
+
     private fun fin(t: Tarea, ok: Boolean, mensaje: String?) {
         if (tarea === t) tarea = null
         h.removeCallbacks(procesar)
         ultimoPkg = null
+        if (t.accion == AccionApp.LIMPIAR) {
+            if (!ok) loteSalteadas++
+            if (loteActivo) siguienteLimpieza(applicationContext)
+            return
+        }
         if (mensaje != null) h.post { Toast.makeText(applicationContext, mensaje, if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show() }
     }
 

@@ -10,20 +10,37 @@ import android.os.Bundle
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Apps ordenadas por caché o por tamaño total. */
+/** Apps ordenadas por caché o por tamaño total, con borrado de caché (una app o en lote). */
 class AppsActivity : Pantalla() {
     private var porCache = true
     private var lista: List<TamApp> = emptyList()
     private var cargado = false
     private var volverDe: String? = null      // app cuya caché se fue a borrar: se vuelve a medir al regresar
+    private val UMBRALES = listOf(10, 50, 100, 200, 500)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "Apps y caché"
+        mostrarResultado(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        mostrarResultado(intent)
+    }
+
+    /** Al volver de un borrado de caché: aviso y volver a medir todo. */
+    private fun mostrarResultado(i: Intent?) {
+        val r = i?.getStringExtra("resultado") ?: return
+        i?.removeExtra("resultado")
+        aviso(r)
+        cargado = false
+        volverDe = null
     }
 
     override fun onResume() {
         super.onResume()
+        if (Asistente.loteActivo) Asistente.terminarLote(this, false)   // volvió a mano: se corta el lote
         if (!Medidor.tieneUso(this)) {
             nuevaColumna()
             texto("Para medir las apps hace falta el «Acceso a uso». En la lista que se abre, buscá DiskAlert y activalo.")
@@ -40,38 +57,73 @@ class AppsActivity : Pantalla() {
             }
             return
         }
-        if (cargado) { dibujar(); return }
+        if (cargado) dibujar() else medir()
+    }
+
+    private fun medir() {
         nuevaColumna()
         texto("Midiendo las apps…")
         var l: List<TamApp> = emptyList()
         enSegundoPlano({ l = Medidor.apps(this) }) { lista = l; cargado = true; dibujar() }
     }
 
+    private fun umbral(): Int = getSharedPreferences("ajustes", MODE_PRIVATE).getInt("umbralCacheMb", 50)
+
+    /** Borra la caché con el asistente; sin él, abre la ficha (como antes). */
+    private fun borrarCache(apps: List<TamApp>) {
+        if (!Asistente.activado(this) || Asistente.instancia == null) {
+            if (apps.size == 1) { volverDe = apps[0].pkg; Asistente.ejecutar(this, apps[0].pkg, AccionApp.CACHE, null) }
+            else pedirAsistente()
+            return
+        }
+        Asistente.limpiar(this, apps.map { it.pkg to it.cache })
+    }
+
+    private fun pedirAsistente() {
+        AlertDialog.Builder(this).setTitle("Activar el asistente")
+            .setMessage("Para borrar la caché sin tocar nada en cada app, activá «DiskAlert» en Ajustes → Accesibilidad (puede estar dentro de «Apps instaladas» o «Servicios descargados»). Solo actúa cuando se lo pedís y nunca toca «Borrar datos».")
+            .setPositiveButton("Ir a Accesibilidad") { _, _ -> Asistente.abrirAjustes(this) }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
     private fun dibujar() {
         nuevaColumna()
         texto("Caché total: ${fmtBytes(lista.sumOf { it.cache })} · ${lista.size} apps")
         val asis = Asistente.activado(this)
-        texto(if (asis) "Tocá una app para ir directo a «Almacenamiento y caché» y tocar «Borrar caché». Mantenela apretada para vigilarla o forzar su detención."
-              else "Android no deja que otra app borre la caché: tocá una app para abrir su ficha (Almacenamiento → Borrar caché). Con el asistente activado se entra directo a la caché. Mantenela apretada para vigilarla o forzar su detención.", col, 12f)
+        texto(if (asis) "Tocá una app y DiskAlert borra su caché solo (entra a «Almacenamiento y caché» y toca «Borrar memoria caché»). Mantenela apretada para más opciones."
+              else "Android no deja que otra app borre la caché: tocá una app para abrir su ficha (Almacenamiento → Borrar caché). Con el asistente activado, DiskAlert la borra solo. Mantenela apretada para más opciones.", col, 12f)
         if (!asis) boton("Activar el asistente (Accesibilidad)") { Asistente.abrirAjustes(this) }
+        val mb = umbral()
+        val grandes = lista.filter { it.cache >= mb * 1048576L }.sortedByDescending { it.cache }
+        selector("Borrar en lote la caché de las apps que pasen", UMBRALES, mb, { "$it MB" }) {
+            if (it != mb) { getSharedPreferences("ajustes", MODE_PRIVATE).edit().putInt("umbralCacheMb", it).apply(); dibujar() }
+        }
+        boton("Borrar caché de ${grandes.size} apps (≈ ${fmtBytes(grandes.sumOf { it.cache })})") {
+            if (grandes.isEmpty()) { aviso("Ninguna app pasa los $mb MB de caché"); return@boton }
+            if (!asis) { pedirAsistente(); return@boton }
+            confirmar("Borrar caché", "Se van a abrir una por una las fichas de ${grandes.size} apps y DiskAlert va a tocar «Borrar memoria caché» en cada una. No toques la pantalla hasta que vuelva a DiskAlert.", "Empezar") {
+                borrarCache(grandes)
+            }
+        }
         selector("Ordenar por", listOf(true, false), porCache, { if (it) "Caché" else "Tamaño total" }) { c ->
             if (c != porCache) { porCache = c; dibujar() }
         }
-        boton("Volver a medir") { cargado = false; onResume() }
+        boton("Volver a medir") { medir() }
         val orden = if (porCache) lista.sortedByDescending { it.cache } else lista.sortedByDescending { it.total }
         for (a in orden.take(200)) {
             val c = tarjeta(0)
             texto(a.nombre, c, 15f).setTypeface(null, android.graphics.Typeface.BOLD)
             texto("Caché ${fmtBytes(a.cache)} · Total ${fmtBytes(a.total)}", c, 13f)
-            c.setOnClickListener { volverDe = a.pkg; Asistente.ejecutar(this, a.pkg, AccionApp.CACHE, null) }
+            c.setOnClickListener { borrarCache(listOf(a)) }
             c.setOnLongClickListener {
                 AlertDialog.Builder(this).setTitle(a.nombre)
                     .setItems(arrayOf("Vigilar el tamaño de esta app", "Avisar cuando quede en ejecución",
-                        "Forzar detención", "Abrir la ficha de la app")) { _, i ->
+                        "Forzar detención", "Ir a «Almacenamiento y caché» (sin borrar)", "Abrir la ficha de la app")) { _, i ->
                         when (i) {
                             0, 1 -> startActivity(Intent(this, EditarVigilanciaActivity::class.java)
                                 .putExtra("objetivo", (if (i == 0) Objetivo.APP else Objetivo.EN_EJECUCION).name).putExtra("param", a.pkg))
                             2 -> Asistente.ejecutar(this, a.pkg, AccionApp.FORZAR, null)
+                            3 -> { volverDe = a.pkg; Asistente.ejecutar(this, a.pkg, AccionApp.CACHE, null) }
                             else -> Medidor.abrirFichaApp(this, a.pkg)
                         }
                     }.show()
