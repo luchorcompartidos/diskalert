@@ -20,7 +20,7 @@ import android.widget.Toast
 // vigilada y quedó en ejecución.
 // ---------------------------------------------------------------------------------------------
 
-enum class AccionApp { FORZAR, CACHE, LIMPIAR }
+enum class AccionApp { FORZAR, CACHE, LIMPIAR, PLAY }
 
 class Asistente : AccessibilityService() {
 
@@ -32,6 +32,9 @@ class Asistente : AccessibilityService() {
         var cache = 0L                 // caché medida antes de borrarla (para el total aproximado)
         var vistaDesde = 0L            // cuándo apareció la ficha (se espera a que cargue antes de deslizar)
         var haciaAtras = false         // ya llegó al final deslizando: ahora busca hacia arriba
+        var ultimo = 0L                // último toque o deslizamiento (Play Store)
+        var firma = ""                 // textos de la pantalla en el deslizamiento anterior (para saber si llegó al final)
+        var iguales = 0
     }
 
     companion object {
@@ -47,6 +50,74 @@ class Asistente : AccessibilityService() {
             "Almacenamiento", "Storage & cache", "Storage and cache", "Storage")
         private val T_BORRAR_CACHE = listOf("Borrar memoria caché", "Borrar caché", "Borrar la caché", "Vaciar caché",
             "Limpiar caché", "Clear cache")
+
+        // ---------------------------------------------------------- Rutina «Destrabar Play Store»
+        const val PLAY = "com.android.vending"
+        const val GMS = "com.google.android.gms"
+        private const val ESPERA_PLAY = 45_000L
+        // Play Store actual: perfil → «Administrar apps y dispositivo» → «Ver detalles». Play Store viejo (tablets): menú → «Mis apps y juegos».
+        private val T_ADMINISTRAR = listOf("Administrar apps y dispositivo", "Administrar apps y el dispositivo",
+            "Gestionar apps y dispositivo", "Manage apps & device", "Manage apps and device",
+            "Mis apps y juegos", "Mis aplicaciones y juegos", "My apps & games", "My apps and games")
+        private val T_VER_DETALLES = listOf("Ver detalles", "Ver los detalles", "See details", "View details")
+        private val T_PERFIL = listOf("cuenta y config", "menu de la cuenta", "cuenta de google", "accediste como",
+            "sesion iniciada", "account and settings", "account menu", "signed in as", "google account",
+            "abrir panel", "menu de navegacion", "mostrar menu", "open navigation", "navigation drawer")
+
+        private val rutina = ArrayDeque<Pair<String, AccionApp>>()
+        @Volatile var rutinaActiva = false
+        private val rutinaNotas = ArrayList<String>()
+
+        /** Fuerza la detención de Play Store, borra su caché y la de Servicios de Google Play (sin detenerlos),
+         *  abre Play Store, entra a las actualizaciones disponibles («Ver detalles») y baja hasta el final. */
+        fun rutinaPlayStore(a: Activity) {
+            if (instancia == null) {
+                Toast.makeText(a, "Activá el asistente de DiskAlert en Accesibilidad para usar la rutina.", Toast.LENGTH_LONG).show()
+                abrirAjustes(a); return
+            }
+            if (loteActivo) terminarLote(a, false)
+            rutina.clear()
+            rutina.add(PLAY to AccionApp.FORZAR)
+            rutina.add(PLAY to AccionApp.LIMPIAR)
+            rutina.add(GMS to AccionApp.LIMPIAR)
+            rutina.add(PLAY to AccionApp.PLAY)
+            rutinaNotas.clear()
+            rutinaActiva = true
+            Registro.agregar(a, "Rutina «Destrabar Play Store»: empieza")
+            siguienteRutina(a.applicationContext)
+        }
+
+        fun cortarRutina(ctx: Context, motivo: String) {
+            if (!rutinaActiva) return
+            rutinaActiva = false
+            rutina.clear()
+            tarea = null
+            Registro.agregar(ctx, "Rutina «Destrabar Play Store»: cortada ($motivo)")
+        }
+
+        fun siguienteRutina(ctx: Context) {
+            val s = instancia
+            if (!rutinaActiva) return
+            if (s == null) { cortarRutina(ctx, "se desactivó el asistente"); return }
+            if (rutina.isEmpty()) {
+                rutinaActiva = false
+                Registro.agregar(ctx, "Rutina «Destrabar Play Store»: terminó" + (if (rutinaNotas.isEmpty()) "" else " — " + rutinaNotas.joinToString("; ")))
+                return
+            }
+            val (pkg, accion) = rutina.removeFirst()
+            tarea = Tarea(pkg, accion, null)
+            s.arrancar()
+            try {
+                val i = if (accion == AccionApp.PLAY)
+                    (ctx.packageManager.getLaunchIntentForPackage(PLAY) ?: throw IllegalStateException("sin Play Store"))
+                else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+                ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            } catch (e: Exception) {
+                tarea = null
+                rutinaNotas.add("no se pudo abrir ${if (accion == AccionApp.PLAY) "Play Store" else Medidor.nombreApp(ctx, pkg)}")
+                siguienteRutina(ctx)
+            }
+        }
 
         // ---------------------------------------------------------- Borrado de caché (una app o en lote)
         private val cola = ArrayDeque<Pair<String, Long>>()
@@ -179,7 +250,7 @@ class Asistente : AccessibilityService() {
 
     private fun paso() {
         val t = tarea ?: return
-        if (System.currentTimeMillis() - t.desde > ESPERA) {
+        if (System.currentTimeMillis() - t.desde > (if (t.accion == AccionApp.PLAY) ESPERA_PLAY else ESPERA)) {
             diagnostico(t)
             fin(t, false, "No se encontró el botón a tiempo: hacelo a mano en la ficha.")
             return
@@ -192,6 +263,7 @@ class Asistente : AccessibilityService() {
             AccionApp.FORZAR -> forzar(t, root, paqueteVentana)
             AccionApp.CACHE -> cache(t, root, paqueteVentana)
             AccionApp.LIMPIAR -> limpiarCache(t, root, paqueteVentana)
+            AccionApp.PLAY -> playStore(t, root, paqueteVentana)
         }
     }
 
@@ -265,10 +337,77 @@ class Asistente : AccessibilityService() {
         }
     }
 
+    /** Dentro de Play Store: perfil → «Administrar apps y dispositivo» → «Ver detalles» y desliza hasta el final.
+     *  Mira qué hay en pantalla en cada vuelta (no depende de por dónde entró). */
+    private fun playStore(t: Tarea, root: AccessibilityNodeInfo, ventana: String) {
+        if (ventana != PLAY) return
+        val ahora = System.currentTimeMillis()
+        if (t.vistaDesde == 0L) { t.vistaDesde = ahora; t.ultimo = ahora }
+        if (ahora - t.ultimo < (if (t.paso == 3) 700 else 1500)) return     // deja que cargue/termine de deslizar
+        if (t.paso < 3) {
+            val ver = buscar(root, T_VER_DETALLES)
+            if (ver != null) {
+                if (clic(ver)) { t.paso = 3; t.ultimo = ahora; t.scrolls = 0 }
+                return
+            }
+            if (t.paso == 2) {
+                // Play Store viejo: «Mis apps y juegos» abre directo en «Actualizaciones» (sin «Ver detalles»).
+                if (ahora - t.ultimo > 3500) { t.paso = 3; t.ultimo = ahora }
+                return
+            }
+            val adm = buscar(root, T_ADMINISTRAR)
+            if (adm != null) {
+                if (clic(adm)) { t.paso = 2; t.ultimo = ahora }
+                return
+            }
+            if (t.paso == 0) {
+                val p = contiene(root, T_PERFIL)
+                if (p != null && clic(p)) { t.paso = 1; t.ultimo = ahora }
+            }
+            return
+        }
+        // Paso 3: lista de actualizaciones. Desliza hasta que la pantalla deja de cambiar.
+        val firma = textos(root, 30).joinToString("|")
+        if (t.scrolls > 0 && firma == t.firma) t.iguales++ else t.iguales = 0
+        t.firma = firma
+        val s = desplazable(root, 0)
+        if (s == null || t.iguales >= 2 || t.scrolls >= 40) {
+            fin(t, true, "Play Store: listo, estás al final de las actualizaciones")
+            return
+        }
+        s.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        t.scrolls++
+        t.ultimo = ahora
+    }
+
+    /** Busca un nodo tocable cuyo texto o descripción contenga alguno de los textos (sin acentos ni mayúsculas). */
+    private fun contiene(root: AccessibilityNodeInfo, partes: List<String>): AccessibilityNodeInfo? {
+        val pila = ArrayList<AccessibilityNodeInfo>(); pila.add(root)
+        var vistos = 0
+        while (pila.isNotEmpty() && vistos < 2000) {
+            val n = pila.removeAt(0); vistos++
+            val t = normal(n.contentDescription ?: n.text)
+            if (t.isNotEmpty() && partes.any { t.contains(it) }) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { pila.add(it) }
+        }
+        return null
+    }
+
     private fun fin(t: Tarea, ok: Boolean, mensaje: String?) {
         if (tarea === t) tarea = null
         h.removeCallbacks(procesar)
         ultimoPkg = null
+        if (rutinaActiva) {
+            val que = when (t.accion) {
+                AccionApp.FORZAR -> "detener Play Store"
+                AccionApp.PLAY -> "navegar en Play Store"
+                else -> "borrar la caché de ${Medidor.nombreApp(this, t.pkg)}"
+            }
+            if (!ok) rutinaNotas.add("no se pudo $que" + (if (mensaje != null) " ($mensaje)" else ""))
+            if (t.accion == AccionApp.PLAY && mensaje != null) h.post { Toast.makeText(applicationContext, mensaje, Toast.LENGTH_LONG).show() }
+            h.postDelayed({ siguienteRutina(applicationContext) }, 500)
+            return
+        }
         if (t.accion == AccionApp.LIMPIAR) {
             if (!ok) loteSalteadas++
             if (loteActivo) siguienteLimpieza(applicationContext)
@@ -398,6 +537,15 @@ class AccionAppActivity : Activity() {
             Datos.cargar(this)
             Asistente.ejecutar(this, pkg, enumDe(intent.getStringExtra("accion"), AccionApp.FORZAR), intent.getStringExtra("vig"), true)
         }
+        finish()
+    }
+}
+
+/** Acceso directo «Destrabar Play Store» (mantener apretado el ícono de DiskAlert): arranca la rutina y se cierra. */
+class RutinaPlayActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Asistente.rutinaPlayStore(this)
         finish()
     }
 }

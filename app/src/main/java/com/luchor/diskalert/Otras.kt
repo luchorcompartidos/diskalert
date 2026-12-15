@@ -48,6 +48,7 @@ class AppsActivity : Pantalla() {
     override fun onResume() {
         super.onResume()
         if (Asistente.loteActivo) Asistente.terminarLote(this, false)   // volvió a mano: se corta el lote
+        if (Asistente.rutinaActiva) Asistente.cortarRutina(this, "volviste a DiskAlert")
         if (!Medidor.tieneUso(this)) {
             nuevaColumna()
             texto("Para medir las apps hace falta el «Acceso a uso». En la lista que se abre, buscá DiskAlert y activalo.")
@@ -86,6 +87,14 @@ class AppsActivity : Pantalla() {
         Asistente.limpiar(this, apps.map { it.pkg to it.cache })
     }
 
+    /** Rutina: detener Play Store, borrar su caché y la de Servicios de Google Play, abrir las actualizaciones y bajar al final. */
+    private fun rutinaPlay() {
+        if (!Asistente.activado(this) || Asistente.instancia == null) { pedirAsistente(); return }
+        confirmar("Destrabar Play Store", "DiskAlert va a: 1) forzar la detención de Play Store, 2) borrar su caché, 3) borrar la caché de Servicios de Google Play (sin detenerlo), 4) abrir Play Store, 5) entrar a «Administrar apps y dispositivo» → «Ver detalles» y 6) bajar hasta el final. No toques la pantalla hasta que termine. También está como acceso directo: mantené apretado el ícono de DiskAlert.", "Empezar") {
+            Asistente.rutinaPlayStore(this)
+        }
+    }
+
     private fun pedirAsistente() {
         AlertDialog.Builder(this).setTitle("Activar el asistente")
             .setMessage("Para borrar la caché sin tocar nada en cada app, activá «DiskAlert» en Ajustes → Accesibilidad (puede estar dentro de «Apps instaladas» o «Servicios descargados»). Solo actúa cuando se lo pedís y nunca toca «Borrar datos».")
@@ -116,6 +125,7 @@ class AppsActivity : Pantalla() {
             if (c != porCache) { porCache = c; dibujar() }
         }
         boton("Volver a medir") { medir() }
+        boton("Destrabar Play Store") { rutinaPlay() }
 
         // ---- Apps con caché grande (≥ umbral, configurable en Ajustes)
         val mb = umbral()
