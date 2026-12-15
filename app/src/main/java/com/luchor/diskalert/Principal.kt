@@ -88,15 +88,25 @@ class MainActivity : Pantalla() {
             val umbrales = listOfNotNull(v.aviso?.let { "aviso ${fmtUmbral(v, it)}" }, v.alerta?.let { "alerta ${fmtUmbral(v, it)}" })
                 .joinToString(" · ")
             val revisado = if (v.ultimaRevision > 0) " · revisado ${fmtFecha(v.ultimaRevision)}" else ""
-            texto("${v.metrica.etiqueta}: $umbrales · cada ${v.horas} h$revisado", c, 12f)
+            if (v.objetivo == Objetivo.EN_EJECUCION)
+                texto("Avisa al salir de la app y cada ${v.horas} h si sigue en ejecución$revisado", c, 12f)
+            else texto("${v.metrica.etiqueta}: $umbrales · cada ${v.horas} h$revisado", c, 12f)
             c.setOnClickListener { startActivity(Intent(this, EditarVigilanciaActivity::class.java).putExtra("id", v.id)) }
-            if (v.objetivo.deArchivos) c.setOnLongClickListener {
-                startActivity(Intent(this, ExplorarActivity::class.java)
-                    .putExtra("objetivo", v.objetivo.name).putExtra("param", v.param).putExtra("filtro", v.filtro.name))
-                true
+            when {
+                v.objetivo.deArchivos -> c.setOnLongClickListener {
+                    startActivity(Intent(this, ExplorarActivity::class.java)
+                        .putExtra("objetivo", v.objetivo.name).putExtra("param", v.param).putExtra("filtro", v.filtro.name))
+                    true
+                }
+                v.objetivo == Objetivo.EN_EJECUCION && v.param.isNotBlank() -> c.setOnLongClickListener {
+                    Asistente.ejecutar(this, v.param, AccionApp.FORZAR, v.id); true
+                }
+                v.objetivo == Objetivo.APP && v.param.isNotBlank() -> c.setOnLongClickListener {
+                    Asistente.ejecutar(this, v.param, AccionApp.CACHE, v.id); true
+                }
             }
         }
-        texto("Tocá una vigilancia para editarla; mantenela apretada para explorar sus archivos.", col, 12f)
+        texto("Tocá una vigilancia para editarla. Mantenela apretada para explorar sus archivos, forzar la detención (app en ejecución) o ir a su caché (una app).", col, 12f)
         boton("+ Agregar vigilancia") { startActivity(Intent(this, EditarVigilanciaActivity::class.java)) }
         boton("Revisar ahora") { revisar(true) }
 
@@ -134,6 +144,7 @@ class EditarVigilanciaActivity : Pantalla() {
     private var eAviso: android.widget.EditText? = null
     private var eAlerta: android.widget.EditText? = null
     private var sActiva: android.widget.Switch? = null
+    private var paquetes: List<String> = emptyList()     // alta de varias apps en ejecución de una vez
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -165,8 +176,9 @@ class EditarVigilanciaActivity : Pantalla() {
         eNombre = campo("Nombre (opcional)", v.nombre, numerico = false)
         selector("Qué vigilar", Objetivo.values().toList(), v.objetivo, { it.etiqueta }) { o ->
             if (o != v.objetivo) {
-                leer(); v.objetivo = o; v.param = ""
+                leer(); v.objetivo = o; v.param = ""; paquetes = emptyList()
                 if (v.metrica !in Metrica.para(o)) v.metrica = Metrica.para(o).first()
+                if (o == Objetivo.EN_EJECUCION) v.horas = 1
                 dibujar()
             }
         }
@@ -178,6 +190,7 @@ class EditarVigilanciaActivity : Pantalla() {
             texto("App: " + if (v.param.isBlank()) "(sin elegir)" else Medidor.nombreApp(this, v.param))
             boton("Elegir app") { leer(); elegirApp { v.param = it; dibujar() } }
         }
+        if (v.objetivo == Objetivo.EN_EJECUCION) { dibujarEjecucion(); return }
         if (v.objetivo.deArchivos && v.objetivo != Objetivo.WA_BACKUPS) {
             selector("Tipo de archivo", Filtro.values().toList(), v.filtro, { it.etiqueta }) { v.filtro = it }
         }
@@ -207,8 +220,60 @@ class EditarVigilanciaActivity : Pantalla() {
         }
     }
 
+    /** Vigilancia de una app en ejecución: sin umbrales; avisa si la app quedó corriendo. */
+    private fun dibujarEjecucion() {
+        eAviso = null; eAlerta = null; eDias = null
+        v.metrica = Metrica.EN_EJECUCION
+        if (nueva) {
+            val nombres = (if (paquetes.isEmpty() && v.param.isNotBlank()) listOf(v.param) else paquetes)
+                .map { Medidor.nombreApp(this, it) }
+            texto("Apps: " + if (nombres.isEmpty()) "(sin elegir)" else nombres.joinToString(", "))
+            boton("Elegir apps (una vigilancia por cada una)") { leer(); elegirApps(paquetes.ifEmpty { listOfNotNull(v.param.ifBlank { null }) }) { paquetes = it; v.param = ""; dibujar() } }
+        } else {
+            texto("App: " + if (v.param.isBlank()) "(sin elegir)" else Medidor.nombreApp(this, v.param))
+            boton("Elegir app") { leer(); elegirApp { v.param = it; dibujar() } }
+        }
+        texto("Avisa cuando la app quedó en ejecución (Ajustes deja tocar «Forzar detención»). Con el asistente activado avisa apenas salís de la app y la notificación la detiene en 1 toque.", col, 12f)
+        if (!Asistente.activado(this)) {
+            texto("⚠ El asistente está apagado: el aviso llega en la revisión periódica y «Forzar detención» solo abre la ficha de la app.", col, 13f)
+            boton("Activar el asistente (Accesibilidad)") { leer(); Asistente.abrirAjustes(this) }
+        }
+        selector("Revisión periódica", HORAS, v.horas, { "Cada $it h" }) { v.horas = it }
+        selector("Cómo avisar", Canal.values().toList(), v.canal, { it.etiqueta }) { v.canal = it }
+        sActiva = interruptor("Activa", v.activa)
+        boton("Guardar") { guardar() }
+        if (!nueva) boton("Eliminar") {
+            confirmar("Eliminar vigilancia", "¿Eliminar «${v.nombre}»?", "Eliminar") {
+                Datos.borrarVigilancia(this, v.id); Historial.quitar(v.id); Avisos.quitar(this, v.id); finish()
+            }
+        }
+    }
+
+    private fun guardarEjecucion() {
+        val lista = if (nueva && paquetes.isNotEmpty()) paquetes else listOfNotNull(v.param.ifBlank { null })
+        if (lista.isEmpty()) { aviso("Elegí la app"); return }
+        v.aviso = null; v.alerta = 1.0
+        for ((i, pkg) in lista.withIndex()) {
+            val n = if (i == 0) v else v.copia().also { it.id = java.util.UUID.randomUUID().toString() }
+            n.param = pkg
+            if (n.nombre.isBlank() || lista.size > 1) n.nombre = "En ejecución: " + Medidor.nombreApp(this, pkg)
+            n.ultimaRevision = 0; n.nivel = 0; n.ultimoAviso = 0; n.valor = null; n.error = null
+            Datos.guardarVigilancia(this, n)
+            Avisos.quitar(this, n.id)
+        }
+        Thread { try { Motor.revisar(applicationContext, false) } catch (e: Throwable) { } }.start()
+        finish()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Al volver de Accesibilidad se actualiza el aviso del asistente.
+        if (::v.isInitialized && v.objetivo == Objetivo.EN_EJECUCION) { leer(); dibujar() }
+    }
+
     private fun guardar() {
         leer()
+        if (v.objetivo == Objetivo.EN_EJECUCION) { guardarEjecucion(); return }
         if (v.aviso == null && v.alerta == null) { aviso("Poné al menos un umbral (aviso o alerta)"); return }
         if (v.objetivo == Objetivo.CARPETA && v.param.isBlank()) { aviso("Elegí la carpeta"); return }
         if (v.objetivo == Objetivo.APP && v.param.isBlank()) { aviso("Elegí la app"); return }

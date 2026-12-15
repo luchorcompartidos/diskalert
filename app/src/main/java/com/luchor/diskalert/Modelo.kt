@@ -15,6 +15,7 @@ enum class Objetivo(val etiqueta: String, val deArchivos: Boolean) {
     TOTAL("Almacenamiento total", false),
     CARPETA("Una carpeta", true),
     APP("Una app", false),
+    EN_EJECUCION("Una app en ejecución", false),
     CACHE_APPS("Caché de todas las apps", false),
     WA_BACKUPS("Backups de WhatsApp", true),
     WA_MEDIA("Archivos de WhatsApp (fotos, videos, audios…)", true),
@@ -35,10 +36,12 @@ enum class Metrica(val etiqueta: String, val unidad: String, val inversa: Boolea
     CANTIDAD("Cantidad de archivos", "archivos"),
     VIEJOS("Archivos más viejos que N días", "archivos"),
     CRECE_DIA("Crecimiento en 24 horas", "GB"),
-    CRECE_SEMANA("Crecimiento en 7 días", "GB");
+    CRECE_SEMANA("Crecimiento en 7 días", "GB"),
+    EN_EJECUCION("Está en ejecución (se puede forzar la detención)", "");
 
     companion object {
         fun para(o: Objetivo): List<Metrica> = when {
+            o == Objetivo.EN_EJECUCION -> listOf(EN_EJECUCION)
             o == Objetivo.TOTAL -> listOf(OCUPADO_PCT, LIBRE_GB, OCUPADO_GB, CRECE_DIA, CRECE_SEMANA)
             o.deArchivos -> listOf(OCUPADO_GB, CANTIDAD, VIEJOS, CRECE_DIA, CRECE_SEMANA)
             else -> listOf(OCUPADO_GB, CRECE_DIA, CRECE_SEMANA)
@@ -80,7 +83,7 @@ class Vigilancia(
     var id: String = UUID.randomUUID().toString(),
     var nombre: String = "",
     var objetivo: Objetivo = Objetivo.TOTAL,
-    var param: String = "",          // carpeta (CARPETA) o paquete (APP)
+    var param: String = "",          // carpeta (CARPETA) o paquete (APP, EN_EJECUCION)
     var filtro: Filtro = Filtro.TODO,
     var metrica: Metrica = Metrica.OCUPADO_PCT,
     var dias: Int = 60,              // para VIEJOS

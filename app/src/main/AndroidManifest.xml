@@ -50,6 +50,23 @@
         <activity android:name=".RegistroActivity" android:exported="false" />
         <activity android:name=".AjustesActivity" android:exported="false" />
 
+        <!-- Pantalla invisible de la notificación «Forzar detención». -->
+        <activity android:name=".AccionAppActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" />
+
+        <!-- Asistente (accesibilidad): toca «Forzar detención» y «Almacenamiento y caché» en la ficha de la app. -->
+        <service
+            android:name=".Asistente"
+            android:exported="true"
+            android:label="@string/asistente_nombre"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/asistente" />
+        </service>
+
         <service
             android:name=".RevisionJob"
             android:exported="false"

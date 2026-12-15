@@ -15,6 +15,7 @@ class AppsActivity : Pantalla() {
     private var porCache = true
     private var lista: List<TamApp> = emptyList()
     private var cargado = false
+    private var volverDe: String? = null      // app cuya caché se fue a borrar: se vuelve a medir al regresar
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,6 +30,16 @@ class AppsActivity : Pantalla() {
             boton("Dar acceso a uso") { Medidor.pedirUso(this) }
             return
         }
+        val vuelta = volverDe
+        if (cargado && vuelta != null) {
+            volverDe = null
+            var t: TamApp? = null
+            enSegundoPlano({ t = Medidor.tamanio(this, vuelta) }) {
+                t?.let { n -> lista = lista.map { if (it.pkg == n.pkg) n else it } }
+                dibujar()
+            }
+            return
+        }
         if (cargado) { dibujar(); return }
         nuevaColumna()
         texto("Midiendo las apps…")
@@ -39,7 +50,10 @@ class AppsActivity : Pantalla() {
     private fun dibujar() {
         nuevaColumna()
         texto("Caché total: ${fmtBytes(lista.sumOf { it.cache })} · ${lista.size} apps")
-        texto("Android no deja que otra app borre la caché: tocá una app para abrir su ficha y borrarla desde ahí (Almacenamiento → Borrar caché). Mantenela apretada para vigilarla.", col, 12f)
+        val asis = Asistente.activado(this)
+        texto(if (asis) "Tocá una app para ir directo a «Almacenamiento y caché» y tocar «Borrar caché». Mantenela apretada para vigilarla o forzar su detención."
+              else "Android no deja que otra app borre la caché: tocá una app para abrir su ficha (Almacenamiento → Borrar caché). Con el asistente activado se entra directo a la caché. Mantenela apretada para vigilarla o forzar su detención.", col, 12f)
+        if (!asis) boton("Activar el asistente (Accesibilidad)") { Asistente.abrirAjustes(this) }
         selector("Ordenar por", listOf(true, false), porCache, { if (it) "Caché" else "Tamaño total" }) { c ->
             if (c != porCache) { porCache = c; dibujar() }
         }
@@ -49,13 +63,17 @@ class AppsActivity : Pantalla() {
             val c = tarjeta(0)
             texto(a.nombre, c, 15f).setTypeface(null, android.graphics.Typeface.BOLD)
             texto("Caché ${fmtBytes(a.cache)} · Total ${fmtBytes(a.total)}", c, 13f)
-            c.setOnClickListener { Medidor.abrirFichaApp(this, a.pkg) }
+            c.setOnClickListener { volverDe = a.pkg; Asistente.ejecutar(this, a.pkg, AccionApp.CACHE, null) }
             c.setOnLongClickListener {
                 AlertDialog.Builder(this).setTitle(a.nombre)
-                    .setItems(arrayOf("Vigilar el tamaño de esta app", "Abrir la ficha de la app")) { _, i ->
-                        if (i == 0) startActivity(Intent(this, EditarVigilanciaActivity::class.java)
-                            .putExtra("objetivo", Objetivo.APP.name).putExtra("param", a.pkg))
-                        else Medidor.abrirFichaApp(this, a.pkg)
+                    .setItems(arrayOf("Vigilar el tamaño de esta app", "Avisar cuando quede en ejecución",
+                        "Forzar detención", "Abrir la ficha de la app")) { _, i ->
+                        when (i) {
+                            0, 1 -> startActivity(Intent(this, EditarVigilanciaActivity::class.java)
+                                .putExtra("objetivo", (if (i == 0) Objetivo.APP else Objetivo.EN_EJECUCION).name).putExtra("param", a.pkg))
+                            2 -> Asistente.ejecutar(this, a.pkg, AccionApp.FORZAR, null)
+                            else -> Medidor.abrirFichaApp(this, a.pkg)
+                        }
                     }.show()
                 true
             }
@@ -152,6 +170,13 @@ class AjustesActivity : Pantalla() {
             val notif = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             texto((if (notif) "✓" else "✗") + " Notificaciones")
             if (!notif) boton("Permitir notificaciones") { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 20) }
+        }
+
+        val asis = Asistente.activado(this)
+        texto((if (asis) "✓" else "✗") + " Asistente de DiskAlert (Accesibilidad): forzar detención en 1 toque, ir directo a la caché y avisar al salir de una app vigilada")
+        if (!asis) {
+            boton("Activar el asistente") { Asistente.abrirAjustes(this) }
+            if (Build.VERSION.SDK_INT >= 33) texto("Si Android dice «Configuración restringida»: Ajustes → Apps → DiskAlert → menú ⋮ → «Permitir configuración restringida», y volvé a activarlo.", col, 12f)
         }
 
         titulo("Auto-borrado")

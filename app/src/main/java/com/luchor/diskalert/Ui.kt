@@ -63,6 +63,7 @@ fun fmtValor(v: Vigilancia, x: Double?): String {
     return when (v.metrica) {
         Metrica.CRECE_DIA, Metrica.CRECE_SEMANA -> (if (x > 0) "+" else "") + fmtBytes((x * GB).toLong())
         Metrica.OCUPADO_GB, Metrica.LIBRE_GB -> fmtBytes((x * GB).toLong())
+        Metrica.EN_EJECUCION -> if (x >= 1) "En ejecución" else "Detenida"
         else -> fmtUmbral(v, x)
     }
 }
@@ -190,6 +191,24 @@ abstract class Pantalla : Activity() {
         }) {
             AlertDialog.Builder(this).setTitle("Elegí la app")
                 .setItems(lista.map { "${it.second}\n${it.first}" }.toTypedArray()) { _, i -> alElegir(lista[i].first) }
+                .setNegativeButton("Cancelar", null).show()
+        }
+    }
+
+    /** Varias apps a la vez (solo las que se abren desde el menú de apps). */
+    fun elegirApps(marcadas: List<String>, alElegir: (List<String>) -> Unit) {
+        var lista: List<Pair<String, String>> = emptyList()
+        enSegundoPlano({
+            val pm = packageManager
+            lista = pm.getInstalledApplications(0)
+                .filter { it.packageName != packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
+                .map { it.packageName to it.loadLabel(pm).toString() }
+                .sortedBy { it.second.lowercase() }
+        }) {
+            val sel = BooleanArray(lista.size) { lista[it].first in marcadas }
+            AlertDialog.Builder(this).setTitle("Elegí las apps")
+                .setMultiChoiceItems(lista.map { it.second }.toTypedArray(), sel) { _, i, b -> sel[i] = b }
+                .setPositiveButton("Listo") { _, _ -> alElegir(lista.filterIndexed { i, _ -> sel[i] }.map { it.first }) }
                 .setNegativeButton("Cancelar", null).show()
         }
     }

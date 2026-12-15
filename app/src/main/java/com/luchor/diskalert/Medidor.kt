@@ -189,6 +189,15 @@ object Medidor {
         return lista.mapNotNull { tamanio(ctx, it.packageName) }
     }
 
+    /**
+     * true si la app se ejecutó desde su última detención forzada (es cuando Ajustes deja tocar
+     * «Forzar detención»). Android ya no deja ver los procesos de otras apps; este dato sí. null = no existe.
+     */
+    fun enEjecucion(ctx: Context, pkg: String): Boolean? = try {
+        val f = ctx.packageManager.getApplicationInfo(pkg, 0).flags
+        (f and android.content.pm.ApplicationInfo.FLAG_STOPPED) == 0
+    } catch (e: Exception) { null }
+
     fun nombreApp(ctx: Context, pkg: String): String = try {
         val pm = ctx.packageManager
         pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString()
@@ -206,6 +215,10 @@ object Medidor {
                 if (!tieneUso(ctx)) return Medicion(error = "Falta el «Acceso a uso»")
                 val t = tamanio(ctx, v.param) ?: return Medicion(error = "No se pudo medir la app (¿desinstalada?)")
                 return Medicion(bytes = t.total)
+            }
+            v.objetivo == Objetivo.EN_EJECUCION -> {
+                val e = enEjecucion(ctx, v.param) ?: return Medicion(error = "No se encontró la app (¿desinstalada?)")
+                return Medicion(bytes = if (e) 1 else 0)
             }
             v.objetivo == Objetivo.CACHE_APPS -> {
                 if (!tieneUso(ctx)) return Medicion(error = "Falta el «Acceso a uso»")
@@ -231,5 +244,6 @@ object Medidor {
         Metrica.VIEJOS -> m.viejos.toDouble()
         Metrica.CRECE_DIA -> Historial.crecimiento(v.id, Motor.DIA, ahora, m.bytes)?.let { it / GB }
         Metrica.CRECE_SEMANA -> Historial.crecimiento(v.id, 7 * Motor.DIA, ahora, m.bytes)?.let { it / GB }
+        Metrica.EN_EJECUCION -> m.bytes.toDouble()
     }
 }

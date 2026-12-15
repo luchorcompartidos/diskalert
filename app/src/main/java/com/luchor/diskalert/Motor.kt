@@ -73,6 +73,38 @@ object Motor {
         }
     }
 
+    /** Al salir de una app vigilada (lo detecta el Asistente): avisa ya si quedó en ejecución. */
+    fun revisarEjecucion(ctx: Context, pkg: String) {
+        if (!lock.tryLock(20, java.util.concurrent.TimeUnit.SECONDS)) return
+        try {
+            val app = ctx.applicationContext
+            Datos.cargar(app); Historial.cargar(app)
+            val ahora = System.currentTimeMillis()
+            var hubo = false
+            for (v in Datos.copiaVigilancias()) {
+                if (!v.activa || v.objetivo != Objetivo.EN_EJECUCION || v.param != pkg) continue
+                v.nivel = 0      // así vuelve a avisar cada vez que se sale de la app y quedó en ejecución
+                try { evaluar(app, v, ahora, HashMap()) } catch (e: Throwable) { v.error = "Error: ${e.message}" }
+                hubo = true
+            }
+            if (hubo) Datos.guardar(app)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /** Después de forzar la detención: la vigilancia queda en OK y se saca la notificación. */
+    fun marcarDetenida(ctx: Context, pkg: String) {
+        val app = ctx.applicationContext
+        Datos.cargar(app)
+        for (v in Datos.copiaVigilancias()) {
+            if (v.objetivo != Objetivo.EN_EJECUCION || v.param != pkg) continue
+            v.nivel = 0; v.valor = 0.0; v.error = null; v.ultimaRevision = System.currentTimeMillis()
+            Avisos.quitar(app, v.id)
+        }
+        Datos.guardar(app)
+    }
+
     fun nivelDe(v: Vigilancia, valor: Double?): Int {
         if (valor == null) return 0
         val inv = v.metrica.inversa
@@ -211,6 +243,7 @@ object Avisos {
 
     @Suppress("DEPRECATION")
     fun vigilancia(ctx: Context, v: Vigilancia) {
+        if (v.objetivo == Objetivo.EN_EJECUCION) { ejecucion(ctx, v); return }
         val titulo = (if (v.nivel >= 2) "Alerta: " else "Aviso: ") + v.nombre
         val umbrales = listOfNotNull(v.aviso?.let { "aviso ${fmtUmbral(v, it)}" }, v.alerta?.let { "alerta ${fmtUmbral(v, it)}" }).joinToString(" · ")
         val texto = "${fmtValor(v, v.valor)} ($umbrales)"
@@ -222,9 +255,34 @@ object Avisos {
             b.addAction(0, "Explorar", abrir(ctx, ExplorarActivity::class.java, id + 1) {
                 putExtra("objetivo", v.objetivo.name); putExtra("param", v.param); putExtra("filtro", v.filtro.name)
             })
-        } else if (v.objetivo == Objetivo.APP || v.objetivo == Objetivo.CACHE_APPS) {
+        } else if (v.objetivo == Objetivo.APP) {
+            b.addAction(0, "Ir a la caché", accionApp(ctx, v.param, AccionApp.CACHE, v.id, id + 2))
+            b.addAction(0, "Ver apps", abrir(ctx, AppsActivity::class.java, id + 1))
+        } else if (v.objetivo == Objetivo.CACHE_APPS) {
             b.addAction(0, "Ver apps", abrir(ctx, AppsActivity::class.java, id + 1))
         }
+        try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
+    }
+
+    private fun accionApp(ctx: Context, pkg: String, accion: AccionApp, vig: String?, req: Int): PendingIntent {
+        val i = Intent(ctx, AccionAppActivity::class.java)
+            .putExtra("pkg", pkg).putExtra("accion", accion.name).putExtra("vig", vig)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return PendingIntent.getActivity(ctx, req, i, flags())
+    }
+
+    /** App vigilada en ejecución: un toque en «Forzar detención» y el Asistente hace el resto. */
+    fun ejecucion(ctx: Context, v: Vigilancia) {
+        val id = idDe(v.id)
+        val nombre = Medidor.nombreApp(ctx, v.param)
+        val texto = if (Asistente.activado(ctx)) "Tocá «Forzar detención» para cerrarla en 1 toque."
+                    else "Tocá «Forzar detención» para abrir su ficha (con el asistente activado se hace sola)."
+        val forzar = accionApp(ctx, v.param, AccionApp.FORZAR, v.id, id + 1)
+        val b = builder(ctx, if (v.canal == Canal.SILENCIOSA) C_SILENCIO else C_ALERTA, v.canal == Canal.SONIDO)
+            .setContentTitle("En ejecución: $nombre").setContentText(texto)
+            .setContentIntent(forzar)
+            .addAction(0, "Forzar detención", forzar)
+            .addAction(0, "Abrir DiskAlert", abrir(ctx, MainActivity::class.java, id))
         try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
     }
 
