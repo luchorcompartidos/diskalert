@@ -35,6 +35,8 @@ class Asistente : AccessibilityService() {
         var ultimo = 0L                // último toque o deslizamiento (Play Store)
         var firma = ""                 // textos de la pantalla en el deslizamiento anterior (para saber si llegó al final)
         var iguales = 0
+        var etapaDesde = System.currentTimeMillis()   // cuándo empezó el paso actual (Play Store: cada paso tiene su espera)
+        var reintentos = 0
     }
 
     companion object {
@@ -60,6 +62,12 @@ class Asistente : AccessibilityService() {
             "Gestionar apps y dispositivo", "Manage apps & device", "Manage apps and device",
             "Mis apps y juegos", "Mis aplicaciones y juegos", "My apps & games", "My apps and games")
         private val T_VER_DETALLES = listOf("Ver detalles", "Ver los detalles", "See details", "View details")
+        // Pantalla «Administrar dispositivo y apps» (Descripción general): mientras se vea, se espera «Ver detalles».
+        private val T_RESUMEN = listOf("descripcion general", "buscando actualizaciones", "ver actualizaciones recientes",
+            "overview", "checking for updates", "see recent updates")
+        private val T_AL_DIA = listOf("estan actualizadas", "apps actualizadas", "up to date")
+        /** Espera máxima de cada paso de la rutina en Play Store: llegar al menú, esperar «Ver detalles», deslizar. */
+        private fun esperaPlay(paso: Int): Long = when (paso) { 2 -> 180_000L; 3 -> 150_000L; else -> ESPERA_PLAY }
         private val T_PERFIL = listOf("cuenta y config", "menu de la cuenta", "cuenta de google", "accediste como",
             "sesion iniciada", "account and settings", "account menu", "signed in as", "google account",
             "abrir panel", "menu de navegacion", "mostrar menu", "open navigation", "navigation drawer")
@@ -250,7 +258,9 @@ class Asistente : AccessibilityService() {
 
     private fun paso() {
         val t = tarea ?: return
-        if (System.currentTimeMillis() - t.desde > (if (t.accion == AccionApp.PLAY) ESPERA_PLAY else ESPERA)) {
+        val vencido = if (t.accion == AccionApp.PLAY) System.currentTimeMillis() - t.etapaDesde > esperaPlay(t.paso)
+                      else System.currentTimeMillis() - t.desde > ESPERA
+        if (vencido) {
             diagnostico(t)
             fin(t, false, "No se encontró el botón a tiempo: hacelo a mano en la ficha.")
             return
@@ -349,17 +359,28 @@ class Asistente : AccessibilityService() {
         if (t.paso < 3) {
             val ver = enAlguna(raices) { buscar(it, T_VER_DETALLES) }
             if (ver != null) {
-                if (tocar(ver)) { t.paso = 3; t.ultimo = ahora; t.scrolls = 0; t.iguales = 0; t.firma = "" }
+                // Recién en la pantalla que abre «Ver detalles» (la lista de apps a actualizar) se desliza.
+                if (tocar(ver)) { t.paso = 3; t.ultimo = ahora + 1500; t.etapaDesde = ahora; t.scrolls = 0; t.iguales = 0; t.firma = "" }
                 return
             }
             if (t.paso == 2) {
-                // Play Store viejo: «Mis apps y juegos» abre directo en «Actualizaciones» (sin «Ver detalles»).
-                if (ahora - t.ultimo > 3500) { t.paso = 3; t.ultimo = ahora; t.scrolls = 0; t.iguales = 0; t.firma = "" }
+                val resumen = enAlguna(raices) { contiene(it, T_RESUMEN) } != null
+                if (resumen) {
+                    // «Administrar dispositivo y apps»: Play Store sigue buscando. Reintenta cada 2 s hasta que aparezca «Ver detalles».
+                    if (enAlguna(raices) { contiene(it, T_AL_DIA) } != null && enAlguna(raices) { contiene(it, listOf("buscando", "checking")) } == null) {
+                        t.reintentos++
+                        if (t.reintentos >= 5) { fin(t, true, "Play Store: todas las apps están actualizadas"); return }
+                    }
+                    t.ultimo = ahora + 500        // próxima mirada en 2 s
+                    return
+                }
+                // Play Store viejo (tablets): «Mis apps y juegos» abre directo en la lista de «Actualizaciones» (sin «Ver detalles»).
+                if (ahora - t.etapaDesde > 5000) { t.paso = 3; t.ultimo = ahora; t.etapaDesde = ahora; t.scrolls = 0; t.iguales = 0; t.firma = "" }
                 return
             }
             val adm = enAlguna(raices) { buscar(it, T_ADMINISTRAR) }
             if (adm != null) {
-                if (tocar(adm)) { t.paso = 2; t.ultimo = ahora }
+                if (tocar(adm)) { t.paso = 2; t.ultimo = ahora; t.etapaDesde = ahora }
                 return
             }
             if (t.paso == 0) {
@@ -375,7 +396,7 @@ class Asistente : AccessibilityService() {
                     startActivity(Intent("com.google.android.finsky.VIEW_MY_DOWNLOADS").setPackage(PLAY)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 } catch (x: Exception) { }
-                t.paso = 2; t.ultimo = ahora
+                t.paso = 2; t.ultimo = ahora; t.etapaDesde = ahora
             }
             return
         }

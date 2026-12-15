@@ -1,5 +1,6 @@
 # CHANGELOG — DiskAlert
 
+- v0.0.9 (2026-12-15): rutina Play Store: en «Administrar dispositivo y apps» espera reintentando cada 2 s hasta que aparezca «Ver detalles» y desliza solo en la lista que abre ese vínculo.
 - v0.0.8 (2026-12-15): rutina Play Store: entra a «Mis apps y juegos» desde el menú del perfil (busca en todas las ventanas, toque por gesto si hace falta, atajo de Play Store como respaldo) y desliza la lista hasta abajo de todo.
 - v0.0.7 (2026-12-15): rutina «Destrabar Play Store» (botón en «Apps y caché» y acceso directo del ícono): detiene Play Store, borra su caché y la de Servicios de Google Play, abre las actualizaciones disponibles y baja hasta el final.
 - v0.0.6 (2026-12-15): «Apps y caché»: arriba las apps con caché de 30 MB o más (configurable en Ajustes); el resto, abajo, agrupado por categoría y colapsable, con «Borrar» la caché de toda la categoría en una acción.
