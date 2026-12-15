@@ -340,45 +340,125 @@ class Asistente : AccessibilityService() {
     /** Dentro de Play Store: perfil → «Administrar apps y dispositivo» → «Ver detalles» y desliza hasta el final.
      *  Mira qué hay en pantalla en cada vuelta (no depende de por dónde entró). */
     private fun playStore(t: Tarea, root: AccessibilityNodeInfo, ventana: String) {
-        if (ventana != PLAY) return
+        // El menú de la cuenta es una ventana aparte: se busca en todas las ventanas de Play Store (la de arriba primero).
+        val raices = raicesPlay(root, ventana)
+        if (raices.isEmpty()) return
         val ahora = System.currentTimeMillis()
         if (t.vistaDesde == 0L) { t.vistaDesde = ahora; t.ultimo = ahora }
-        if (ahora - t.ultimo < (if (t.paso == 3) 700 else 1500)) return     // deja que cargue/termine de deslizar
+        if (ahora - t.ultimo < (if (t.paso == 3) 800 else 1500)) return     // deja que cargue/termine de deslizar
         if (t.paso < 3) {
-            val ver = buscar(root, T_VER_DETALLES)
+            val ver = enAlguna(raices) { buscar(it, T_VER_DETALLES) }
             if (ver != null) {
-                if (clic(ver)) { t.paso = 3; t.ultimo = ahora; t.scrolls = 0 }
+                if (tocar(ver)) { t.paso = 3; t.ultimo = ahora; t.scrolls = 0; t.iguales = 0; t.firma = "" }
                 return
             }
             if (t.paso == 2) {
                 // Play Store viejo: «Mis apps y juegos» abre directo en «Actualizaciones» (sin «Ver detalles»).
-                if (ahora - t.ultimo > 3500) { t.paso = 3; t.ultimo = ahora }
+                if (ahora - t.ultimo > 3500) { t.paso = 3; t.ultimo = ahora; t.scrolls = 0; t.iguales = 0; t.firma = "" }
                 return
             }
-            val adm = buscar(root, T_ADMINISTRAR)
+            val adm = enAlguna(raices) { buscar(it, T_ADMINISTRAR) }
             if (adm != null) {
-                if (clic(adm)) { t.paso = 2; t.ultimo = ahora }
+                if (tocar(adm)) { t.paso = 2; t.ultimo = ahora }
                 return
             }
             if (t.paso == 0) {
-                val p = contiene(root, T_PERFIL)
-                if (p != null && clic(p)) { t.paso = 1; t.ultimo = ahora }
+                val p = enAlguna(raices) { contiene(it, T_PERFIL) }
+                if (p != null && tocar(p)) { t.paso = 1; t.ultimo = ahora }
+                return
+            }
+            // Paso 1: el menú no mostró la opción a tiempo → anota la pantalla y entra directo con el atajo de Play Store.
+            if (ahora - t.ultimo > 5000) {
+                Registro.agregar(applicationContext, "Rutina Play Store: no encontró «Mis apps y juegos». Pantalla: " +
+                    raices.joinToString(" || ") { textos(it, 25).joinToString(" | ") })
+                try {
+                    startActivity(Intent("com.google.android.finsky.VIEW_MY_DOWNLOADS").setPackage(PLAY)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (x: Exception) { }
+                t.paso = 2; t.ultimo = ahora
             }
             return
         }
-        // Paso 3: lista de actualizaciones. Desliza hasta que la pantalla deja de cambiar.
-        val firma = textos(root, 30).joinToString("|")
+        // Paso 3: lista de actualizaciones. Desliza la lista principal (la más grande) hasta abajo de todo:
+        // termina cuando ya no se puede deslizar y su contenido dejó de cambiar (deja cargar lo que aparece al final).
+        val s = enAlguna(raices) { mayorDesplazable(it) }
+        val firma = textos(s ?: raices[0], 400).joinToString("|")
         if (t.scrolls > 0 && firma == t.firma) t.iguales++ else t.iguales = 0
         t.firma = firma
-        val s = desplazable(root, 0)
-        if (s == null || t.iguales >= 2 || t.scrolls >= 40) {
+        val puede = s != null && s.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }
+        if (t.scrolls >= 120 || t.iguales >= 3 || (s == null && t.scrolls > 0)) {
             fin(t, true, "Play Store: listo, estás al final de las actualizaciones")
             return
         }
-        s.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        if (puede) s!!.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) else deslizarGesto(s ?: raices[0])
         t.scrolls++
         t.ultimo = ahora
     }
+
+    /** Raíces de las ventanas de Play Store en pantalla (la de arriba primero); si no hay lista de ventanas, la activa. */
+    private fun raicesPlay(root: AccessibilityNodeInfo, ventana: String): List<AccessibilityNodeInfo> {
+        val l = ArrayList<AccessibilityNodeInfo>()
+        try {
+            val ws = windows.sortedByDescending { it.layer }
+            for (w in ws) {
+                val r = w.root ?: continue
+                if (r.packageName?.toString() == PLAY) l.add(r)
+            }
+        } catch (x: Exception) { }
+        if (l.isEmpty() && ventana == PLAY) l.add(root)
+        return l
+    }
+
+    private fun <T> enAlguna(raices: List<AccessibilityNodeInfo>, f: (AccessibilityNodeInfo) -> T?): T? {
+        for (r in raices) f(r)?.let { return it }
+        return null
+    }
+
+    /** La zona deslizable más grande de la pantalla (la lista, no una fila de botones). */
+    private fun mayorDesplazable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var mejor: AccessibilityNodeInfo? = null
+        var area = 0L
+        val r = android.graphics.Rect()
+        val pila = ArrayList<AccessibilityNodeInfo>(); pila.add(root)
+        var vistos = 0
+        while (pila.isNotEmpty() && vistos < 3000) {
+            val n = pila.removeAt(pila.size - 1); vistos++
+            if (n.isScrollable) {
+                n.getBoundsInScreen(r)
+                val a = r.width().toLong() * r.height().toLong()
+                if (r.height() >= r.width() / 3 && a > area) { area = a; mejor = n }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { pila.add(it) }
+        }
+        return mejor
+    }
+
+    /** Toca el nodo (o su contenedor tocable); si nada se deja tocar, toca su centro con un gesto (Android 7+). */
+    private fun tocar(n: AccessibilityNodeInfo): Boolean {
+        if (clic(n)) return true
+        if (android.os.Build.VERSION.SDK_INT < 24) return false
+        val r = android.graphics.Rect(); n.getBoundsInScreen(r)
+        if (r.isEmpty) return false
+        val p = android.graphics.Path(); p.moveTo(r.exactCenterX(), r.exactCenterY())
+        return gesto(p, 80)
+    }
+
+    /** Desliza con el dedo de abajo hacia arriba dentro de la zona (Android 7+), para listas que no aceptan «deslizar». */
+    private fun deslizarGesto(n: AccessibilityNodeInfo) {
+        if (android.os.Build.VERSION.SDK_INT < 24) return
+        val r = android.graphics.Rect(); n.getBoundsInScreen(r)
+        if (r.isEmpty) return
+        val p = android.graphics.Path()
+        p.moveTo(r.exactCenterX(), r.top + r.height() * 0.85f)
+        p.lineTo(r.exactCenterX(), r.top + r.height() * 0.15f)
+        gesto(p, 300)
+    }
+
+    @android.annotation.TargetApi(24)
+    private fun gesto(p: android.graphics.Path, ms: Long): Boolean = try {
+        dispatchGesture(android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(p, 0, ms)).build(), null, null)
+    } catch (x: Exception) { false }
 
     /** Busca un nodo tocable cuyo texto o descripción contenga alguno de los textos (sin acentos ni mayúsculas). */
     private fun contiene(root: AccessibilityNodeInfo, partes: List<String>): AccessibilityNodeInfo? {
