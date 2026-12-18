@@ -255,9 +255,14 @@ object Medidor {
                 return Medicion(bytes = if (e) 1 else 0)
             }
             v.objetivo == Objetivo.WA_BACKUP_DIA -> {
-                if (!permisoArchivos(ctx)) return Medicion(error = "Falta el permiso de archivos")
-                val f = backupWa() ?: return Medicion(cantidad = 0)
-                return Medicion(bytes = maxOf(0L, ahora - fechaBackup(f)), cantidad = 1)
+                // La más nueva entre el archivo local y la última subida a Google que vio OyenteWa.
+                val google = OyenteWa.fin(ctx)
+                val permiso = permisoArchivos(ctx)
+                if (!permiso && google == 0L) return Medicion(error = "Falta el permiso de archivos")
+                val local = if (permiso) backupWa()?.let { fechaBackup(it) } ?: 0L else 0L
+                val t = maxOf(local, google)
+                if (t == 0L) return Medicion(cantidad = 0)
+                return Medicion(bytes = maxOf(0L, ahora - t), cantidad = 1)
             }
             v.objetivo == Objetivo.CACHE_APPS -> {
                 if (!tieneUso(ctx)) return Medicion(error = "Falta el «Acceso a uso»")
@@ -295,6 +300,10 @@ object Medidor {
         return listOf(File(e, "Android/media/com.whatsapp/WhatsApp/Databases/$BACKUP_WA"), File(e, "WhatsApp/Databases/$BACKUP_WA"))
             .filter { it.isFile }.maxByOrNull { fechaBackup(it) }
     }
+
+    /** Fecha del archivo local de copia (0 = no está o falta el permiso). */
+    fun fechaBackupLocal(ctx: Context): Long =
+        if (permisoArchivos(ctx)) backupWa()?.let { fechaBackup(it) } ?: 0L else 0L
 
     /** La más nueva entre fecha de modificación y de creación (la de creación solo existe en Android 8+). */
     fun fechaBackup(f: File): Long {

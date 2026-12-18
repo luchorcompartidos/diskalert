@@ -103,6 +103,25 @@ object Motor {
         else if (v.canal != Canal.PANEL) { Avisos.vigilancia(ctx, v); v.ultimoAviso = ahora }
     }
 
+    /** Al terminar la subida de la copia de WhatsApp a Google (lo detecta OyenteWa): revisa ya, a cualquier hora. */
+    fun revisarBackupWa(ctx: Context) {
+        if (!lock.tryLock(20, java.util.concurrent.TimeUnit.SECONDS)) return
+        try {
+            val app = ctx.applicationContext
+            Datos.cargar(app)
+            val ahora = System.currentTimeMillis()
+            var hubo = false
+            for (v in Datos.copiaVigilancias()) {
+                if (!v.activa || v.objetivo != Objetivo.WA_BACKUP_DIA) continue
+                try { evaluarBackup(app, v, ahora) } catch (e: Throwable) { v.error = "Error: ${e.message}" }
+                hubo = true
+            }
+            if (hubo) Datos.guardar(app)
+        } finally {
+            lock.unlock()
+        }
+    }
+
     /** Al salir de una app vigilada (lo detecta el Asistente): avisa ya si quedó en ejecución. */
     fun revisarEjecucion(ctx: Context, pkg: String) {
         if (!lock.tryLock(20, java.util.concurrent.TimeUnit.SECONDS)) return
@@ -296,12 +315,29 @@ object Avisos {
         try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
     }
 
+    /** «Archivo local: … · Google: …» para la tarjeta y la notificación. */
+    fun detalleCopiaWa(ctx: Context): String {
+        val ahora = System.currentTimeMillis()
+        fun hace(t: Long) = "hace " + fmtHoras(maxOf(0L, ahora - t) / 3_600_000.0)
+        val local = Medidor.fechaBackupLocal(ctx)
+        val g = OyenteWa.fin(ctx)
+        val f = OyenteWa.fallo(ctx)
+        val sLocal = "Archivo local: " + if (local > 0) hace(local) else "no está"
+        val sGoogle = "Google: " + when {
+            OyenteWa.enCurso(ctx) -> "subiendo ahora"
+            !OyenteWa.activado(ctx) && g == 0L -> "sin datos (falta el acceso a notificaciones)"
+            g == 0L -> "todavía no vio ninguna subida"
+            else -> hace(g)
+        } + if (f > g) " (último intento con error ${hace(f)})" else ""
+        return "$sLocal · $sGoogle"
+    }
+
     /** Copia de seguridad de WhatsApp pendiente. */
     fun backupWa(ctx: Context, v: Vigilancia) {
         val id = idDe(v.id)
         val x = v.valor
-        val texto = if (x == null || x < 0) "No se encontró ${Medidor.BACKUP_WA} en las carpetas de WhatsApp."
-                    else "La última copia (${Medidor.BACKUP_WA}) es de hace ${fmtHoras(x)}: tiene más de 24 h."
+        val texto = (if (x == null || x < 0) "No se encontró ${Medidor.BACKUP_WA} ni una subida a Google."
+                    else "La última copia es de hace ${fmtHoras(x)}: tiene más de 24 h.") + " " + detalleCopiaWa(ctx)
         val b = builder(ctx, if (v.canal == Canal.SILENCIOSA) C_SILENCIO else C_ALERTA, v.canal == Canal.SONIDO)
             .setContentTitle("Copia de Seguridad WA Pendiente").setContentText(texto)
             .setStyle(Notification.BigTextStyle().bigText(texto + " En WhatsApp: Ajustes → Chats → Copia de seguridad → Guardar."))

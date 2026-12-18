@@ -88,8 +88,10 @@ class MainActivity : Pantalla() {
             val umbrales = listOfNotNull(v.aviso?.let { "aviso ${fmtUmbral(v, it)}" }, v.alerta?.let { "alerta ${fmtUmbral(v, it)}" })
                 .joinToString(" · ")
             val revisado = if (v.ultimaRevision > 0) " · revisado ${fmtFecha(v.ultimaRevision)}" else ""
-            if (v.objetivo == Objetivo.WA_BACKUP_DIA)
+            if (v.objetivo == Objetivo.WA_BACKUP_DIA) {
+                texto(Avisos.detalleCopiaWa(this), c, 12f)
                 texto("Desde las ${fmtHora(v.horaInicio)} cada ${v.horas} h: avisa si falta la copia de las últimas 24 h$revisado", c, 12f)
+            }
             else if (v.objetivo == Objetivo.EN_EJECUCION)
                 texto("Avisa al salir de la app y cada ${v.horas} h si sigue en ejecución$revisado", c, 12f)
             else texto("${v.metrica.etiqueta}: $umbrales · cada ${v.horas} h$revisado", c, 12f)
@@ -263,7 +265,12 @@ class EditarVigilanciaActivity : Pantalla() {
     private fun dibujarBackup() {
         eAviso = null; eAlerta = null; eDias = null
         v.metrica = Metrica.BACKUP_DIA
-        texto("Busca la copia de seguridad «${Medidor.BACKUP_WA}» (nombre exacto) en las carpetas de WhatsApp. Si no está, o su fecha de creación y de modificación tienen más de 24 horas, avisa «Copia de Seguridad WA Pendiente».", col, 12f)
+        texto("Busca la copia de seguridad «${Medidor.BACKUP_WA}» (nombre exacto) en las carpetas de WhatsApp y, con el acceso a notificaciones, anota cuándo WhatsApp termina de subir la copia a Google. Toma la más nueva de las dos: si no hay ninguna de las últimas 24 horas, avisa «Copia de Seguridad WA Pendiente».", col, 12f)
+        texto(Avisos.detalleCopiaWa(this), col, 12f)
+        if (!OyenteWa.activado(this)) {
+            texto("⚠ Sin el acceso a notificaciones solo mira el archivo local, no la copia en Google.", col, 13f)
+            boton("Dar acceso a notificaciones") { leer(); OyenteWa.abrirAjustes(this) }
+        }
         selector("Empezar a vigilar cada día desde las", (0..23).toList(), v.horaInicio, { fmtHora(it) + " h" }) { v.horaInicio = it }
         selector("Frecuencia (desde esa hora)", HORAS, v.horas, { "Cada $it h" }) { v.horas = it }
         texto("Antes de esa hora no revisa. Mientras siga pendiente, avisa en cada revisión. «Revisar ahora» la revisa a cualquier hora.", col, 12f)
@@ -297,7 +304,7 @@ class EditarVigilanciaActivity : Pantalla() {
     override fun onResume() {
         super.onResume()
         // Al volver de Accesibilidad se actualiza el aviso del asistente.
-        if (::v.isInitialized && v.objetivo == Objetivo.EN_EJECUCION) { leer(); dibujar() }
+        if (::v.isInitialized && (v.objetivo == Objetivo.EN_EJECUCION || v.objetivo == Objetivo.WA_BACKUP_DIA)) { leer(); dibujar() }
     }
 
     private fun guardar() {

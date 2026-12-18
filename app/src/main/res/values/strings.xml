@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DiskAlert</string>
+    <string name="oyente_nombre">DiskAlert: copia de WhatsApp en Google</string>
     <string name="asistente_nombre">DiskAlert: borrar caché y forzar detención</string>
     <string name="asistente_desc">Solo actúa cuando lo pedís desde DiskAlert: abre la ficha de la app y toca «Forzar detención» (y «Aceptar»), o entra a «Almacenamiento y caché» y toca «Borrar memoria caché» (nunca «Borrar datos»). Con la rutina «Destrabar Play Store» también abre Play Store, entra a las actualizaciones y desliza hasta el final. También detecta cuándo salís de una app que vigilás para avisarte si quedó en ejecución. No lee ni guarda lo que escribís.</string>
     <string name="atajo_play_corto">Destrabar Play</string>

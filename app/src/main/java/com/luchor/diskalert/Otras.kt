@@ -312,6 +312,13 @@ class AjustesActivity : Pantalla() {
             if (Build.VERSION.SDK_INT >= 33) texto("Si Android dice «Configuración restringida»: Ajustes → Apps → DiskAlert → menú ⋮ → «Permitir configuración restringida», y volvé a activarlo.", col, 12f)
         }
 
+        val oyente = OyenteWa.activado(this)
+        texto((if (oyente) "✓" else "✗") + " Acceso a notificaciones: saber cuándo WhatsApp terminó de subir la copia a Google (solo lee las de WhatsApp)")
+        if (!oyente) {
+            boton("Dar acceso a notificaciones") { OyenteWa.abrirAjustes(this) }
+            if (Build.VERSION.SDK_INT >= 33) texto("Si Android dice «Configuración restringida»: Ajustes → Apps → DiskAlert → menú ⋮ → «Permitir configuración restringida», y volvé a activarlo.", col, 12f)
+        }
+
         titulo("Apps y caché")
         selector("Arriba van las apps con caché de al menos (el resto se agrupa por categoría)", OPCIONES_UMBRAL_CACHE, umbralCache(this), { "$it MB" }) {
             if (it != umbralCache(this)) guardarUmbralCache(this, it)

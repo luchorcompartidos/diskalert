@@ -81,6 +81,17 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/asistente" />
         </service>
 
+        <!-- Escucha las notificaciones de WhatsApp para saber cuándo terminó de subir la copia a Google. -->
+        <service
+            android:name=".OyenteWa"
+            android:exported="true"
+            android:label="@string/oyente_nombre"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <service
             android:name=".RevisionJob"
             android:exported="false"

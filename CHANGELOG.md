@@ -1,5 +1,6 @@
 # CHANGELOG — DiskAlert
 
+- v0.0.16 (2026-12-18): la vigilancia de la copia de WhatsApp también ve cuándo termina la subida a Google (con «Acceso a notificaciones») y toma la fecha más nueva entre el archivo local y Google.
 - v0.0.15 (2026-12-18): vigilancia «Copia de seguridad de WhatsApp del día» (msgstore.db.crypt14 de las últimas 24 h), con hora de inicio y frecuencia configurables y aviso «Copia de Seguridad WA Pendiente».
 - v0.0.14 (2026-12-18): «Buscar app» ordenable (por defecto tamaño de app sin caché, mayor arriba); criterios «Tamaño de app (sin caché)» y «Tamaño de app + caché» separados en «Buscar app», «Apps en ejecución» y «Apps y caché».
 - v0.0.13 (2026-12-18): ícono de la app a la izquierda del nombre en todas las listas de apps; «Apps en ejecución» ordenada por defecto por tiempo de uso hoy; «Buscar app» muestra tamaño ocupado y caché.
