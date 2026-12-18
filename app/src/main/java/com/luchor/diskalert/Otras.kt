@@ -177,8 +177,13 @@ class AppsActivity : Pantalla() {
 
     private fun tarjetaApp(a: TamApp, padre: ViewGroup) {
         val c = tarjeta(0, padre)
-        texto(a.nombre, c, 15f).setTypeface(null, Typeface.BOLD)
-        texto("Caché ${fmtBytes(a.cache)} · Total ${fmtBytes(a.total)}", c, 13f)
+        c.orientation = LinearLayout.HORIZONTAL
+        c.setGravity(Gravity.CENTER_VERTICAL)
+        c.addView(iconoApp(a.pkg))
+        val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        texto(a.nombre, t, 15f).setTypeface(null, Typeface.BOLD)
+        texto("Caché ${fmtBytes(a.cache)} · Total ${fmtBytes(a.total)}", t, 13f)
         c.setOnClickListener { borrarCache(listOf(a)) }
         c.setOnLongClickListener {
             AlertDialog.Builder(this).setTitle(a.nombre)

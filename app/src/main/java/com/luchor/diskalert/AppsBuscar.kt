@@ -5,7 +5,6 @@ import android.app.usage.UsageStats
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -35,7 +34,8 @@ class FilaApp(val pkg: String, val nombre: String, val sistema: Boolean) {
     var ultimoUso = 0L
     var usoHoy = 0L
     var uso7 = 0L
-    var tam = -1L
+    @Volatile var tam = -1L
+    @Volatile var cache = -1L
     val clave: String = sinTildes("$nombre $pkg")
 }
 
@@ -79,20 +79,20 @@ abstract class PantallaLista : Pantalla() {
 
     abstract fun detalle(f: FilaApp): String
 
+    fun usoPermitido(): Boolean = try {
+        val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        @Suppress("DEPRECATION")
+        ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
+    } catch (e: Throwable) { false }
+
     val adaptador = object : BaseAdapter() {
         override fun getCount() = vista.size
         override fun getItem(p: Int) = vista[p]
         override fun getItemId(p: Int) = p.toLong()
         override fun getView(p: Int, conv: View?, padre: ViewGroup?): View {
-            val v = (conv as? LinearLayout) ?: LinearLayout(this@PantallaLista).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(10), dp(16), dp(10))
-                addView(TextView(this@PantallaLista).apply { textSize = 16f; setTypeface(null, Typeface.BOLD) })
-                addView(TextView(this@PantallaLista).apply { textSize = 12f })
-            }
+            val v = (conv as? LinearLayout) ?: nuevaFilaApp()
             val f = vista[p]
-            (v.getChildAt(0) as TextView).text = f.nombre
-            (v.getChildAt(1) as TextView).text = detalle(f)
+            llenarFilaApp(v, f.pkg, f.nombre, detalle(f))
             return v
         }
     }
@@ -103,6 +103,9 @@ abstract class PantallaLista : Pantalla() {
 class BuscarAppsActivity : PantallaLista() {
     private lateinit var busca: EditText
     private var conSistema = false
+    @Volatile private var midiendo = false
+    private var sinPermisoTam = false
+    private val h = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -137,12 +140,43 @@ class BuscarAppsActivity : PantallaLista() {
                 .filter { it.packageName != packageName }
                 .map { FilaApp(it.packageName, try { it.loadLabel(pm).toString() } catch (e: Exception) { it.packageName }, esSistema(it)) }
                 .sortedBy { sinTildes(it.nombre) }
-        }) { filtrar() }
+        }) { filtrar(); medirTamanios() }
     }
 
     override fun detalle(f: FilaApp): String {
         val ej = if (Medidor.enEjecucion(this, f.pkg) == true) " · en ejecución" else ""
-        return f.pkg + ej
+        val tam = when {
+            f.tam >= 0 -> "Ocupa ${fmtBytes(f.tam)} · Caché ${fmtBytes(f.cache)}"
+            sinPermisoTam -> "Tamaño: falta «Acceso a uso»"
+            else -> "Midiendo tamaño…"
+        }
+        return "${f.pkg}\n$tam$ej"
+    }
+
+    /**
+     * Mide tamaño ocupado y caché de cada app en segundo plano (primero las que se ven, después el resto)
+     * y va refrescando la lista. Android 8+ necesita «Acceso a uso»; Android 5–7.1 no.
+     */
+    private fun medirTamanios() {
+        if (midiendo) return
+        sinPermisoTam = Build.VERSION.SDK_INT >= 26 && !usoPermitido()
+        if (sinPermisoTam) { adaptador.notifyDataSetChanged(); return }
+        midiendo = true
+        val visibles = vista.toHashSet()
+        val orden = vista + filas.filter { it !in visibles }
+        Thread {
+            var n = 0
+            for (f in orden) {
+                if (isFinishing || isDestroyed()) break
+                if (f.tam >= 0) continue
+                val t = Medidor.tamanio(this, f.pkg)
+                f.cache = t?.cache ?: 0L
+                f.tam = t?.total ?: 0L
+                if (++n % 15 == 0) h.post { adaptador.notifyDataSetChanged() }
+            }
+            midiendo = false
+            h.post { adaptador.notifyDataSetChanged() }
+        }.start()
     }
 
     private fun filtrar() {
@@ -156,6 +190,7 @@ class BuscarAppsActivity : PantallaLista() {
     override fun onResume() {
         super.onResume()
         adaptador.notifyDataSetChanged()   // vuelve de los ajustes: actualiza «en ejecución» sin perder el filtro
+        if (filas.isNotEmpty() && sinPermisoTam) medirTamanios()   // volvió de dar «Acceso a uso»
     }
 }
 
@@ -167,7 +202,9 @@ enum class Orden(val etiqueta: String) {
 }
 
 class EjecucionActivity : PantallaLista() {
-    private var orden = Orden.ULTIMO
+    // Clave nueva desde v0.0.13: así todos arrancan con «Tiempo de uso hoy» y, si cambian el orden, se recuerda.
+    private val CLAVE_ORDEN = "ordenEjecucion2"
+    private var orden = Orden.HOY
     private var conSistema = false
     private var midiendo = false
     private var tamaniosListos = false
@@ -178,12 +215,12 @@ class EjecucionActivity : PantallaLista() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "Apps en ejecución"
-        orden = enumDe(getSharedPreferences("ajustes", Context.MODE_PRIVATE).getString("ordenEjecucion", null), Orden.ULTIMO)
+        orden = enumDe(getSharedPreferences("ajustes", Context.MODE_PRIVATE).getString(CLAVE_ORDEN, null), Orden.HOY)
         armar()
         selector("Ordenar por", Orden.values().toList(), orden, { it.etiqueta }, cabecera) {
             if (it != orden) {
                 orden = it
-                getSharedPreferences("ajustes", Context.MODE_PRIVATE).edit().putString("ordenEjecucion", it.name).apply()
+                getSharedPreferences("ajustes", Context.MODE_PRIVATE).edit().putString(CLAVE_ORDEN, it.name).apply()
                 if (it == Orden.TAMANIO && !tamaniosListos) medirTamanios() else ordenar()
             }
         }
@@ -212,12 +249,6 @@ class EjecucionActivity : PantallaLista() {
         if (f.tam >= 0) partes.add(fmtBytes(f.tam))
         return partes.joinToString(" · ").ifEmpty { f.pkg }
     }
-
-    private fun usoPermitido(): Boolean = try {
-        val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        @Suppress("DEPRECATION")
-        ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
-    } catch (e: Throwable) { false }
 
     private fun cargar() {
         conUso = usoPermitido()
@@ -280,9 +311,9 @@ class EjecucionActivity : PantallaLista() {
 
     private fun ordenar() {
         vista = when (orden) {
-            Orden.ULTIMO -> filas.sortedByDescending { it.ultimoUso }
-            Orden.HOY -> filas.sortedByDescending { it.usoHoy }
-            Orden.SEMANA -> filas.sortedByDescending { it.uso7 }
+            Orden.ULTIMO -> filas.sortedWith(compareByDescending<FilaApp> { it.ultimoUso }.thenBy { sinTildes(it.nombre) })
+            Orden.HOY -> filas.sortedWith(compareByDescending<FilaApp> { it.usoHoy }.thenByDescending { it.ultimoUso }.thenBy { sinTildes(it.nombre) })
+            Orden.SEMANA -> filas.sortedWith(compareByDescending<FilaApp> { it.uso7 }.thenByDescending { it.ultimoUso }.thenBy { sinTildes(it.nombre) })
             Orden.TAMANIO -> filas.sortedByDescending { it.tam }
             Orden.NOMBRE -> filas.sortedBy { sinTildes(it.nombre) }
         }

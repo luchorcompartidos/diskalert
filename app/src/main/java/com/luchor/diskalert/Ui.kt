@@ -3,15 +3,24 @@ package com.luchor.diskalert
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
 import android.text.InputType
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
+import android.widget.CheckBox
+import android.widget.ImageView
+import android.widget.ListView
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -24,6 +33,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 // ---------------------------------------------------------------------------------------------
 // Formatos
@@ -180,6 +190,35 @@ abstract class Pantalla : Activity() {
             .setNegativeButton("Cancelar", null).show()
     }
 
+    /** Fila de una lista de apps: ícono a la izquierda, nombre en negrita y detalle chico (y casilla si [conCasilla]). */
+    fun nuevaFilaApp(conCasilla: Boolean = false): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setGravity(android.view.Gravity.CENTER_VERTICAL)
+        setPadding(dp(16), dp(8), dp(16), dp(8))
+        addView(ImageView(this@Pantalla).apply { scaleType = ImageView.ScaleType.FIT_CENTER },
+            LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(12) })
+        val textos = LinearLayout(this@Pantalla).apply { orientation = LinearLayout.VERTICAL }
+        textos.addView(TextView(this@Pantalla).apply { textSize = 16f; setTypeface(null, Typeface.BOLD) })
+        textos.addView(TextView(this@Pantalla).apply { textSize = 12f })
+        addView(textos, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (conCasilla) addView(CheckBox(this@Pantalla).apply { isClickable = false; isFocusable = false })
+    }
+
+    fun llenarFilaApp(v: LinearLayout, pkg: String, nombre: String, detalle: String, marcada: Boolean = false) {
+        Iconos.poner(v.getChildAt(0) as ImageView, pkg, dp(40))
+        val textos = v.getChildAt(1) as LinearLayout
+        (textos.getChildAt(0) as TextView).text = nombre
+        (textos.getChildAt(1) as TextView).apply { text = detalle; visibility = if (detalle.isEmpty()) View.GONE else View.VISIBLE }
+        (v.getChildAt(2) as? CheckBox)?.isChecked = marcada
+    }
+
+    /** Ícono chico de una app para tarjetas armadas a mano. */
+    fun iconoApp(pkg: String): ImageView = ImageView(this).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(12) }
+        Iconos.poner(this, pkg, dp(40))
+    }
+
     /** Lista de apps instaladas, por nombre. */
     fun elegirApp(alElegir: (String) -> Unit) {
         var lista: List<Pair<String, String>> = emptyList()
@@ -189,8 +228,18 @@ abstract class Pantalla : Activity() {
                 .map { it.packageName to it.loadLabel(pm).toString() }
                 .sortedBy { it.second.lowercase() }
         }) {
+            val ad = object : BaseAdapter() {
+                override fun getCount() = lista.size
+                override fun getItem(p: Int) = lista[p]
+                override fun getItemId(p: Int) = p.toLong()
+                override fun getView(p: Int, conv: View?, padre: ViewGroup?): View {
+                    val v = (conv as? LinearLayout) ?: nuevaFilaApp()
+                    llenarFilaApp(v, lista[p].first, lista[p].second, lista[p].first)
+                    return v
+                }
+            }
             AlertDialog.Builder(this).setTitle("Elegí la app")
-                .setItems(lista.map { "${it.second}\n${it.first}" }.toTypedArray()) { _, i -> alElegir(lista[i].first) }
+                .setAdapter(ad) { _, i -> alElegir(lista[i].first) }
                 .setNegativeButton("Cancelar", null).show()
         }
     }
@@ -206,8 +255,21 @@ abstract class Pantalla : Activity() {
                 .sortedBy { it.second.lowercase() }
         }) {
             val sel = BooleanArray(lista.size) { lista[it].first in marcadas }
+            val ad = object : BaseAdapter() {
+                override fun getCount() = lista.size
+                override fun getItem(p: Int) = lista[p]
+                override fun getItemId(p: Int) = p.toLong()
+                override fun getView(p: Int, conv: View?, padre: ViewGroup?): View {
+                    val v = (conv as? LinearLayout) ?: nuevaFilaApp(true)
+                    llenarFilaApp(v, lista[p].first, lista[p].second, "", sel[p])
+                    return v
+                }
+            }
+            val lv = ListView(this)
+            lv.adapter = ad
+            lv.setOnItemClickListener { _, _, i, _ -> sel[i] = !sel[i]; ad.notifyDataSetChanged() }
             AlertDialog.Builder(this).setTitle("Elegí las apps")
-                .setMultiChoiceItems(lista.map { it.second }.toTypedArray(), sel) { _, i, b -> sel[i] = b }
+                .setView(lv)
                 .setPositiveButton("Listo") { _, _ -> alElegir(lista.filterIndexed { i, _ -> sel[i] }.map { it.first }) }
                 .setNegativeButton("Cancelar", null).show()
         }
@@ -232,4 +294,38 @@ abstract class Pantalla : Activity() {
             .setPositiveButton("Elegir esta") { _, _ -> alElegir(dir.path) }
             .setNegativeButton("Cancelar", null).show()
     }
+}
+
+/**
+ * Íconos de apps para las listas: se cargan en un hilo aparte, achicados al tamaño de la fila
+ * (así no se guardan íconos grandes en memoria, importante en las tablets viejas) y se recuerdan.
+ */
+object Iconos {
+    private val memoria = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+    private val hilo = Executors.newSingleThreadExecutor()
+    private val principal = Handler(Looper.getMainLooper())
+
+    fun poner(iv: ImageView, pkg: String, px: Int) {
+        iv.tag = pkg
+        val b = memoria.get(pkg)
+        if (b != null) { iv.setImageBitmap(b); return }
+        iv.setImageDrawable(null)
+        val ctx = iv.context.applicationContext
+        hilo.execute {
+            if (iv.tag != pkg) return@execute   // la fila ya se reutilizó para otra app
+            val bm = cargar(ctx, pkg, px)
+            if (bm != null) memoria.put(pkg, bm)
+            principal.post { if (iv.tag == pkg && bm != null) iv.setImageBitmap(bm) }
+        }
+    }
+
+    private fun cargar(ctx: Context, pkg: String, px: Int): Bitmap? = try {
+        val d = ctx.packageManager.getApplicationIcon(pkg)
+        val bm = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        d.setBounds(0, 0, px, px)
+        d.draw(Canvas(bm))
+        bm
+    } catch (e: Throwable) { null }
 }
