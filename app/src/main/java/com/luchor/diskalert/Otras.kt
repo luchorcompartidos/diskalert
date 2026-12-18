@@ -17,9 +17,11 @@ import android.widget.TextView
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Apps ordenadas por caché o por tamaño total, con borrado de caché (una app o en lote). */
+enum class OrdenCache(val etiqueta: String) { CACHE(ET_CACHE), APP(ET_TAM_APP), APP_CACHE(ET_TAM_APP_CACHE) }
+
+/** Apps ordenadas por caché, tamaño de app o app + caché, con borrado de caché (una app o en lote). */
 class AppsActivity : Pantalla() {
-    private var porCache = true
+    private var orden = OrdenCache.CACHE
     private var lista: List<TamApp> = emptyList()
     private var cargado = false
     private var volverDe: String? = null      // app cuya caché se fue a borrar: se vuelve a medir al regresar
@@ -112,7 +114,11 @@ class AppsActivity : Pantalla() {
         }
     }
 
-    private fun ordenar(l: List<TamApp>) = if (porCache) l.sortedByDescending { it.cache } else l.sortedByDescending { it.total }
+    private fun ordenar(l: List<TamApp>) = when (orden) {
+        OrdenCache.CACHE -> l.sortedByDescending { it.cache }
+        OrdenCache.APP -> l.sortedByDescending { it.app }
+        OrdenCache.APP_CACHE -> l.sortedByDescending { it.total }
+    }
 
     private fun dibujar() {
         nuevaColumna()
@@ -121,8 +127,8 @@ class AppsActivity : Pantalla() {
         texto(if (asis) "Tocá una app y DiskAlert borra su caché solo (entra a «Almacenamiento y caché» y toca «Borrar memoria caché»). Mantenela apretada para más opciones."
               else "Android no deja que otra app borre la caché: tocá una app para abrir su ficha (Almacenamiento → Borrar caché). Con el asistente activado, DiskAlert la borra solo. Mantenela apretada para más opciones.", col, 12f)
         if (!asis) boton("Activar el asistente (Accesibilidad)") { Asistente.abrirAjustes(this) }
-        selector("Ordenar por", listOf(true, false), porCache, { if (it) "Caché" else "Tamaño total" }) { c ->
-            if (c != porCache) { porCache = c; dibujar() }
+        selector("Ordenar por (mayor arriba)", OrdenCache.values().toList(), orden, { it.etiqueta }) { c ->
+            if (c != orden) { orden = c; dibujar() }
         }
         boton("Volver a medir") { medir() }
         boton("Destrabar Play Store") { rutinaPlay() }
@@ -183,7 +189,7 @@ class AppsActivity : Pantalla() {
         val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         c.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         texto(a.nombre, t, 15f).setTypeface(null, Typeface.BOLD)
-        texto("Caché ${fmtBytes(a.cache)} · Total ${fmtBytes(a.total)}", t, 13f)
+        texto(fmtTamanios(a.app, a.cache, a.total), t, 13f)
         c.setOnClickListener { borrarCache(listOf(a)) }
         c.setOnLongClickListener {
             AlertDialog.Builder(this).setTitle(a.nombre)

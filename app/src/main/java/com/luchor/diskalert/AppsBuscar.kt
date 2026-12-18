@@ -37,7 +37,18 @@ class FilaApp(val pkg: String, val nombre: String, val sistema: Boolean) {
     @Volatile var tam = -1L
     @Volatile var cache = -1L
     val clave: String = sinTildes("$nombre $pkg")
+    /** Tamaño de la app sin la caché (-1 si todavía no se midió). `tam` es app + caché. */
+    val app: Long get() = if (tam < 0) -1L else (tam - cache.coerceAtLeast(0)).coerceAtLeast(0)
 }
+
+// Nombres de los criterios de tamaño, iguales en todas las pantallas que ordenan apps.
+const val ET_TAM_APP = "Tamaño de app (sin caché)"
+const val ET_TAM_APP_CACHE = "Tamaño de app + caché"
+const val ET_CACHE = "Caché"
+
+/** Texto de tamaños de una app: «App … · Caché … · App + caché …». */
+fun fmtTamanios(app: Long, cache: Long, total: Long) =
+    "App ${fmtBytes(app)} · Caché ${fmtBytes(cache)} · App + caché ${fmtBytes(total)}"
 
 fun sinTildes(s: String): String =
     Normalizer.normalize(s.lowercase(ES), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
@@ -100,7 +111,13 @@ abstract class PantallaLista : Pantalla() {
 
 // ------------------------------------------------------------------ Buscar app
 
+enum class OrdenBuscar(val etiqueta: String) {
+    APP(ET_TAM_APP), APP_CACHE(ET_TAM_APP_CACHE), CACHE(ET_CACHE), NOMBRE("Nombre")
+}
+
 class BuscarAppsActivity : PantallaLista() {
+    private val CLAVE_ORDEN = "ordenBuscar"
+    private var orden = OrdenBuscar.APP
     private lateinit var busca: EditText
     private var conSistema = false
     @Volatile private var midiendo = false
@@ -117,6 +134,14 @@ class BuscarAppsActivity : PantallaLista() {
             setSingleLine(true)
         }
         cabecera.addView(busca)
+        orden = enumDe(getSharedPreferences("ajustes", Context.MODE_PRIVATE).getString(CLAVE_ORDEN, null), OrdenBuscar.APP)
+        selector("Ordenar por (mayor arriba)", OrdenBuscar.values().toList(), orden, { it.etiqueta }, cabecera) {
+            if (it != orden) {
+                orden = it
+                getSharedPreferences("ajustes", Context.MODE_PRIVATE).edit().putString(CLAVE_ORDEN, it.name).apply()
+                filtrar()
+            }
+        }
         val sw = Switch(this).apply { text = "Mostrar apps del sistema"; textSize = 14f; setPadding(0, dp(6), 0, dp(6)) }
         cabecera.addView(sw)
         sw.setOnCheckedChangeListener { _, b -> conSistema = b; filtrar() }
@@ -146,7 +171,7 @@ class BuscarAppsActivity : PantallaLista() {
     override fun detalle(f: FilaApp): String {
         val ej = if (Medidor.enEjecucion(this, f.pkg) == true) " · en ejecución" else ""
         val tam = when {
-            f.tam >= 0 -> "Ocupa ${fmtBytes(f.tam)} · Caché ${fmtBytes(f.cache)}"
+            f.tam >= 0 -> fmtTamanios(f.app, f.cache, f.tam)
             sinPermisoTam -> "Tamaño: falta «Acceso a uso»"
             else -> "Midiendo tamaño…"
         }
@@ -163,10 +188,11 @@ class BuscarAppsActivity : PantallaLista() {
         if (sinPermisoTam) { adaptador.notifyDataSetChanged(); return }
         midiendo = true
         val visibles = vista.toHashSet()
-        val orden = vista + filas.filter { it !in visibles }
+        val pendientes = vista + filas.filter { it !in visibles }
+        filtrar()   // muestra el aviso de que el orden se completa al terminar
         Thread {
             var n = 0
-            for (f in orden) {
+            for (f in pendientes) {
                 if (isFinishing || isDestroyed()) break
                 if (f.tam >= 0) continue
                 val t = Medidor.tamanio(this, f.pkg)
@@ -175,15 +201,24 @@ class BuscarAppsActivity : PantallaLista() {
                 if (++n % 15 == 0) h.post { adaptador.notifyDataSetChanged() }
             }
             midiendo = false
-            h.post { adaptador.notifyDataSetChanged() }
+            h.post { if (!isFinishing) filtrar() }   // al terminar de medir se ordena por tamaño
         }.start()
     }
 
     private fun filtrar() {
         val q = sinTildes(busca.text.toString().trim())
         val partes = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        vista = filas.filter { (conSistema || !it.sistema) && partes.all { p -> it.clave.contains(p) } }
-        estado.text = "${vista.size} apps · tocá una para abrir sus ajustes · mantené apretada para forzar su detención"
+        val l = filas.filter { (conSistema || !it.sistema) && partes.all { p -> it.clave.contains(p) } }
+        val porNombre = compareBy<FilaApp> { sinTildes(it.nombre) }
+        // Las que todavía no se midieron (-1) quedan abajo.
+        vista = when (orden) {
+            OrdenBuscar.APP -> l.sortedWith(compareByDescending<FilaApp> { it.app }.then(porNombre))
+            OrdenBuscar.APP_CACHE -> l.sortedWith(compareByDescending<FilaApp> { it.tam }.then(porNombre))
+            OrdenBuscar.CACHE -> l.sortedWith(compareByDescending<FilaApp> { it.cache }.then(porNombre))
+            OrdenBuscar.NOMBRE -> l.sortedWith(porNombre)
+        }
+        val aviso = if (midiendo && orden != OrdenBuscar.NOMBRE) " · midiendo tamaños: el orden se completa al terminar" else ""
+        estado.text = "${vista.size} apps$aviso · tocá una para abrir sus ajustes · mantené apretada para forzar su detención"
         adaptador.notifyDataSetChanged()
     }
 
@@ -198,7 +233,7 @@ class BuscarAppsActivity : PantallaLista() {
 
 enum class Orden(val etiqueta: String) {
     ULTIMO("Último uso"), HOY("Tiempo de uso hoy"), SEMANA("Tiempo de uso en 7 días"),
-    TAMANIO("Tamaño ocupado"), NOMBRE("Nombre")
+    TAMANIO(ET_TAM_APP), TAMANIO_CACHE(ET_TAM_APP_CACHE), NOMBRE("Nombre")
 }
 
 class EjecucionActivity : PantallaLista() {
@@ -221,7 +256,7 @@ class EjecucionActivity : PantallaLista() {
             if (it != orden) {
                 orden = it
                 getSharedPreferences("ajustes", Context.MODE_PRIVATE).edit().putString(CLAVE_ORDEN, it.name).apply()
-                if (it == Orden.TAMANIO && !tamaniosListos) medirTamanios() else ordenar()
+                if (porTamanio(it) && !tamaniosListos) medirTamanios() else ordenar()
             }
         }
         val sw = Switch(this).apply { text = "Mostrar apps del sistema"; textSize = 14f; setPadding(0, dp(6), 0, dp(6)) }
@@ -246,7 +281,7 @@ class EjecucionActivity : PantallaLista() {
             partes.add("hoy ${fmtDuracion(f.usoHoy)}")
             partes.add("7 días ${fmtDuracion(f.uso7)}")
         }
-        if (f.tam >= 0) partes.add(fmtBytes(f.tam))
+        if (f.tam >= 0) partes.add("app ${fmtBytes(f.app)} · app + caché ${fmtBytes(f.tam)}")
         return partes.joinToString(" · ").ifEmpty { f.pkg }
     }
 
@@ -264,7 +299,7 @@ class EjecucionActivity : PantallaLista() {
                 .also { avisoUso.addView(it) }
         }
         estado.text = "Buscando apps en ejecución…"
-        val tamAnteriores = filas.associate { it.pkg to it.tam }
+        val tamAnteriores = filas.associate { it.pkg to (it.tam to it.cache) }
         var nuevas: List<FilaApp> = emptyList()
         enSegundoPlano({
             val pm = packageManager
@@ -273,11 +308,11 @@ class EjecucionActivity : PantallaLista() {
                     (conSistema || !esSistema(it))
             }.map { FilaApp(it.packageName, try { it.loadLabel(pm).toString() } catch (e: Exception) { it.packageName }, esSistema(it)) }
             if (conUso) completarUso(l)
-            l.forEach { f -> tamAnteriores[f.pkg]?.let { f.tam = it } }
+            l.forEach { f -> tamAnteriores[f.pkg]?.let { f.tam = it.first; f.cache = it.second } }
             nuevas = l
         }) {
             filas = nuevas
-            if (orden == Orden.TAMANIO && filas.any { it.tam < 0 }) medirTamanios() else ordenar()
+            if (porTamanio(orden) && filas.any { it.tam < 0 }) medirTamanios() else ordenar()
         }
     }
 
@@ -301,7 +336,11 @@ class EjecucionActivity : PantallaLista() {
         estado.text = "Midiendo el tamaño de ${filas.size} apps…"
         val copia = filas
         enSegundoPlano({
-            for (f in copia) if (f.tam < 0) f.tam = Medidor.tamanio(this, f.pkg)?.total ?: 0L
+            for (f in copia) if (f.tam < 0) {
+                val t = Medidor.tamanio(this, f.pkg)
+                f.cache = t?.cache ?: 0L
+                f.tam = t?.total ?: 0L
+            }
         }) {
             midiendo = false
             tamaniosListos = true
@@ -309,12 +348,15 @@ class EjecucionActivity : PantallaLista() {
         }
     }
 
+    private fun porTamanio(o: Orden) = o == Orden.TAMANIO || o == Orden.TAMANIO_CACHE
+
     private fun ordenar() {
         vista = when (orden) {
             Orden.ULTIMO -> filas.sortedWith(compareByDescending<FilaApp> { it.ultimoUso }.thenBy { sinTildes(it.nombre) })
             Orden.HOY -> filas.sortedWith(compareByDescending<FilaApp> { it.usoHoy }.thenByDescending { it.ultimoUso }.thenBy { sinTildes(it.nombre) })
             Orden.SEMANA -> filas.sortedWith(compareByDescending<FilaApp> { it.uso7 }.thenByDescending { it.ultimoUso }.thenBy { sinTildes(it.nombre) })
-            Orden.TAMANIO -> filas.sortedByDescending { it.tam }
+            Orden.TAMANIO -> filas.sortedWith(compareByDescending<FilaApp> { it.app }.thenBy { sinTildes(it.nombre) })
+            Orden.TAMANIO_CACHE -> filas.sortedWith(compareByDescending<FilaApp> { it.tam }.thenBy { sinTildes(it.nombre) })
             Orden.NOMBRE -> filas.sortedBy { sinTildes(it.nombre) }
         }
         estado.text = "${vista.size} apps en ejecución · tocá una para forzar su detención"

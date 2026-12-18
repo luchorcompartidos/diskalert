@@ -25,7 +25,11 @@ class Archivo(val path: String, val bytes: Long, val fecha: Long) {
     val nombre: String get() = path.substringAfterLast('/')
 }
 
-class TamApp(val pkg: String, val nombre: String, val total: Long, val cache: Long, val categoria: String = "Otras")
+/** total = app + caché (en Android 8+ `dataBytes` ya incluye la caché; en 5–7.1 se suma). */
+class TamApp(val pkg: String, val nombre: String, val total: Long, val cache: Long, val categoria: String = "Otras") {
+    /** Tamaño de la app sin la caché. */
+    val app: Long get() = (total - cache).coerceAtLeast(0)
+}
 
 class Medicion(
     val bytes: Long = 0,

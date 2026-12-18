@@ -1,5 +1,6 @@
 # CHANGELOG — DiskAlert
 
+- v0.0.14 (2026-12-18): «Buscar app» ordenable (por defecto tamaño de app sin caché, mayor arriba); criterios «Tamaño de app (sin caché)» y «Tamaño de app + caché» separados en «Buscar app», «Apps en ejecución» y «Apps y caché».
 - v0.0.13 (2026-12-18): ícono de la app a la izquierda del nombre en todas las listas de apps; «Apps en ejecución» ordenada por defecto por tiempo de uso hoy; «Buscar app» muestra tamaño ocupado y caché.
 - v0.0.12 (2026-12-18): «Buscar app»: filtra por texto y abre los ajustes de la app, volviendo a la lista con el filtro; «Apps en ejecución»: ordenable por último uso, tiempo de uso, tamaño o nombre, y tocar una app fuerza su detención con el asistente.
 - v0.0.11 (2026-12-15): «Espacio liberado»: cuánto se liberó desde cada opción (reglas, explorador, visor, caché de apps, rutina Play Store), con lo mandado a la papelera aparte; vista por período (día, semana, mes) abierta por opción.
