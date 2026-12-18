@@ -54,6 +54,11 @@
             android:windowSoftInputMode="stateHidden" />
         <activity android:name=".AppsActivity" android:exported="false"
             android:launchMode="singleTop" />
+        <activity android:name=".BuscarAppsActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize|stateVisible" />
+        <activity android:name=".EjecucionActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
         <activity android:name=".PapeleraActivity" android:exported="false" />
         <activity android:name=".LiberadoActivity" android:exported="false" />
         <activity android:name=".RegistroActivity" android:exported="false" />

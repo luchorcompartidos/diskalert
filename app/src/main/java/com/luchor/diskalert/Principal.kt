@@ -113,6 +113,8 @@ class MainActivity : Pantalla() {
         titulo("Herramientas")
         boton("Explorar archivos por período") { startActivity(Intent(this, ExplorarActivity::class.java)) }
         boton("Apps y caché") { startActivity(Intent(this, AppsActivity::class.java)) }
+        boton("Buscar app (abrir sus ajustes)") { startActivity(Intent(this, BuscarAppsActivity::class.java)) }
+        boton("Apps en ejecución (forzar detención)") { startActivity(Intent(this, EjecucionActivity::class.java)) }
         boton("Reglas de borrado (${Datos.reglas.size})") { startActivity(Intent(this, ReglasActivity::class.java)) }
         boton("Papelera (${fmtBytes(Papelera.total())})") { startActivity(Intent(this, PapeleraActivity::class.java)) }
         boton("Espacio liberado") { startActivity(Intent(this, LiberadoActivity::class.java)) }
