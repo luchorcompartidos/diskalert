@@ -20,7 +20,8 @@ enum class Objetivo(val etiqueta: String, val deArchivos: Boolean) {
     WA_BACKUPS("Backups de WhatsApp", true),
     WA_MEDIA("Archivos de WhatsApp (fotos, videos, audios…)", true),
     CAMARA("Cámara (fotos y videos)", true),
-    CAPTURAS("Capturas de pantalla", true);
+    CAPTURAS("Capturas de pantalla", true),
+    WA_BACKUP_DIA("Copia de seguridad de WhatsApp del día (msgstore.db.crypt14)", false);
 
     companion object {
         val deArchivos get() = values().filter { it.deArchivos }
@@ -37,11 +38,13 @@ enum class Metrica(val etiqueta: String, val unidad: String, val inversa: Boolea
     VIEJOS("Archivos más viejos que N días", "archivos"),
     CRECE_DIA("Crecimiento en 24 horas", "GB"),
     CRECE_SEMANA("Crecimiento en 7 días", "GB"),
-    EN_EJECUCION("Está en ejecución (se puede forzar la detención)", "");
+    EN_EJECUCION("Está en ejecución (se puede forzar la detención)", ""),
+    BACKUP_DIA("Copia de seguridad de las últimas 24 h", "h");
 
     companion object {
         fun para(o: Objetivo): List<Metrica> = when {
             o == Objetivo.EN_EJECUCION -> listOf(EN_EJECUCION)
+            o == Objetivo.WA_BACKUP_DIA -> listOf(BACKUP_DIA)
             o == Objetivo.TOTAL -> listOf(OCUPADO_PCT, LIBRE_GB, OCUPADO_GB, CRECE_DIA, CRECE_SEMANA)
             o.deArchivos -> listOf(OCUPADO_GB, CANTIDAD, VIEJOS, CRECE_DIA, CRECE_SEMANA)
             else -> listOf(OCUPADO_GB, CRECE_DIA, CRECE_SEMANA)
@@ -92,6 +95,7 @@ class Vigilancia(
     var horas: Int = 6,
     var canal: Canal = Canal.SONIDO,
     var activa: Boolean = true,
+    var horaInicio: Int = 8,         // WA_BACKUP_DIA: desde qué hora del día se vigila
     // Estado (lo completa el Motor)
     var ultimaRevision: Long = 0,
     var valor: Double? = null,
@@ -103,7 +107,7 @@ class Vigilancia(
         .put("id", id).put("nombre", nombre).put("objetivo", objetivo.name).put("param", param)
         .put("filtro", filtro.name).put("metrica", metrica.name).put("dias", dias)
         .put("aviso", aviso ?: JSONObject.NULL).put("alerta", alerta ?: JSONObject.NULL)
-        .put("horas", horas).put("canal", canal.name).put("activa", activa)
+        .put("horas", horas).put("canal", canal.name).put("activa", activa).put("horaInicio", horaInicio)
         .put("ultimaRevision", ultimaRevision).put("valor", valor ?: JSONObject.NULL)
         .put("nivel", nivel).put("ultimoAviso", ultimoAviso).put("error", error ?: JSONObject.NULL)
 
@@ -123,6 +127,7 @@ class Vigilancia(
             horas = j.optInt("horas", 6),
             canal = enumDe(j.optString("canal"), Canal.SONIDO),
             activa = j.optBoolean("activa", true),
+            horaInicio = j.optInt("horaInicio", 8),
             ultimaRevision = j.optLong("ultimaRevision"),
             valor = j.dbl("valor"),
             nivel = j.optInt("nivel"),

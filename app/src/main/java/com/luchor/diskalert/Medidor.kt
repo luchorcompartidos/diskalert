@@ -254,6 +254,11 @@ object Medidor {
                 val e = enEjecucion(ctx, v.param) ?: return Medicion(error = "No se encontró la app (¿desinstalada?)")
                 return Medicion(bytes = if (e) 1 else 0)
             }
+            v.objetivo == Objetivo.WA_BACKUP_DIA -> {
+                if (!permisoArchivos(ctx)) return Medicion(error = "Falta el permiso de archivos")
+                val f = backupWa() ?: return Medicion(cantidad = 0)
+                return Medicion(bytes = maxOf(0L, ahora - fechaBackup(f)), cantidad = 1)
+            }
             v.objetivo == Objetivo.CACHE_APPS -> {
                 if (!tieneUso(ctx)) return Medicion(error = "Falta el «Acceso a uso»")
                 val l = apps(ctx)
@@ -279,5 +284,27 @@ object Medidor {
         Metrica.CRECE_DIA -> Historial.crecimiento(v.id, Motor.DIA, ahora, m.bytes)?.let { it / GB }
         Metrica.CRECE_SEMANA -> Historial.crecimiento(v.id, 7 * Motor.DIA, ahora, m.bytes)?.let { it / GB }
         Metrica.EN_EJECUCION -> m.bytes.toDouble()
+        Metrica.BACKUP_DIA -> if (m.cantidad == 0) -1.0 else m.bytes / 3_600_000.0
+    }
+
+    const val BACKUP_WA = "msgstore.db.crypt14"
+
+    /** Copia de seguridad de WhatsApp (nombre exacto) más nueva de las dos carpetas posibles; null = no está. */
+    fun backupWa(): File? {
+        val e = ext()
+        return listOf(File(e, "Android/media/com.whatsapp/WhatsApp/Databases/$BACKUP_WA"), File(e, "WhatsApp/Databases/$BACKUP_WA"))
+            .filter { it.isFile }.maxByOrNull { fechaBackup(it) }
+    }
+
+    /** La más nueva entre fecha de modificación y de creación (la de creación solo existe en Android 8+). */
+    fun fechaBackup(f: File): Long {
+        var t = f.lastModified()
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                val a = java.nio.file.Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java)
+                t = maxOf(t, a.creationTime().toMillis())
+            } catch (x: Exception) { }
+        }
+        return t
     }
 }

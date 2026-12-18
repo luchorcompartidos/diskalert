@@ -37,7 +37,7 @@ object Motor {
             val cache = HashMap<String, List<Archivo>>()
             for (v in Datos.copiaVigilancias()) {
                 if (!v.activa) continue
-                if (!forzar && ahora - v.ultimaRevision < v.horas * HORA - MARGEN) continue
+                if (!forzar && !leToca(v, ahora)) continue
                 try { evaluar(app, v, ahora, cache) } catch (e: Throwable) { v.error = "Error: ${e.message}" }
             }
             for (r in Datos.copiaReglas()) {
@@ -54,7 +54,23 @@ object Motor {
         }
     }
 
+    /** Si a la vigilancia le toca revisarse en esta pasada del trabajo periódico. */
+    fun leToca(v: Vigilancia, ahora: Long): Boolean {
+        if (v.objetivo != Objetivo.WA_BACKUP_DIA) return ahora - v.ultimaRevision >= v.horas * HORA - MARGEN
+        // Copia de WhatsApp: cada día recién desde la hora de inicio y, desde ahí, cada N horas.
+        val c = java.util.Calendar.getInstance().apply {
+            timeInMillis = ahora
+            set(java.util.Calendar.HOUR_OF_DAY, v.horaInicio.coerceIn(0, 23))
+            set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val inicioHoy = c.timeInMillis
+        if (ahora < inicioHoy - MARGEN) return false
+        if (v.ultimaRevision < inicioHoy - MARGEN) return true
+        return ahora - v.ultimaRevision >= v.horas * HORA - MARGEN
+    }
+
     fun evaluar(ctx: Context, v: Vigilancia, ahora: Long, cache: MutableMap<String, List<Archivo>>) {
+        if (v.objetivo == Objetivo.WA_BACKUP_DIA) { evaluarBackup(ctx, v, ahora); return }
         val m = Medidor.medir(ctx, v, cache, ahora)
         v.ultimaRevision = ahora
         if (m.error != null) { v.error = m.error; v.valor = null; return }
@@ -71,6 +87,20 @@ object Motor {
             Avisos.vigilancia(ctx, v)
             v.ultimoAviso = ahora
         }
+    }
+
+    /** Copia de seguridad de WhatsApp: alerta si no está o tiene más de 24 h; avisa en cada revisión mientras siga pendiente. */
+    private fun evaluarBackup(ctx: Context, v: Vigilancia, ahora: Long) {
+        val m = Medidor.medir(ctx, v, null, ahora)
+        v.ultimaRevision = ahora
+        if (m.error != null) { v.error = m.error; v.valor = null; return }
+        v.error = null
+        val valor = Medidor.valor(v, m, ahora)
+        v.valor = valor
+        val pendiente = valor == null || valor < 0 || valor > 24
+        v.nivel = if (pendiente) 2 else 0
+        if (!pendiente) Avisos.quitar(ctx, v.id)
+        else if (v.canal != Canal.PANEL) { Avisos.vigilancia(ctx, v); v.ultimoAviso = ahora }
     }
 
     /** Al salir de una app vigilada (lo detecta el Asistente): avisa ya si quedó en ejecución. */
@@ -245,6 +275,7 @@ object Avisos {
     @Suppress("DEPRECATION")
     fun vigilancia(ctx: Context, v: Vigilancia) {
         if (v.objetivo == Objetivo.EN_EJECUCION) { ejecucion(ctx, v); return }
+        if (v.objetivo == Objetivo.WA_BACKUP_DIA) { backupWa(ctx, v); return }
         val titulo = (if (v.nivel >= 2) "Alerta: " else "Aviso: ") + v.nombre
         val umbrales = listOfNotNull(v.aviso?.let { "aviso ${fmtUmbral(v, it)}" }, v.alerta?.let { "alerta ${fmtUmbral(v, it)}" }).joinToString(" · ")
         val texto = "${fmtValor(v, v.valor)} ($umbrales)"
@@ -261,6 +292,23 @@ object Avisos {
             b.addAction(0, "Ver apps", abrir(ctx, AppsActivity::class.java, id + 1))
         } else if (v.objetivo == Objetivo.CACHE_APPS) {
             b.addAction(0, "Ver apps", abrir(ctx, AppsActivity::class.java, id + 1))
+        }
+        try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
+    }
+
+    /** Copia de seguridad de WhatsApp pendiente. */
+    fun backupWa(ctx: Context, v: Vigilancia) {
+        val id = idDe(v.id)
+        val x = v.valor
+        val texto = if (x == null || x < 0) "No se encontró ${Medidor.BACKUP_WA} en las carpetas de WhatsApp."
+                    else "La última copia (${Medidor.BACKUP_WA}) es de hace ${fmtHoras(x)}: tiene más de 24 h."
+        val b = builder(ctx, if (v.canal == Canal.SILENCIOSA) C_SILENCIO else C_ALERTA, v.canal == Canal.SONIDO)
+            .setContentTitle("Copia de Seguridad WA Pendiente").setContentText(texto)
+            .setStyle(Notification.BigTextStyle().bigText(texto + " En WhatsApp: Ajustes → Chats → Copia de seguridad → Guardar."))
+            .setContentIntent(abrir(ctx, MainActivity::class.java, id))
+        ctx.packageManager.getLaunchIntentForPackage("com.whatsapp")?.let { wa ->
+            wa.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            b.addAction(0, "Abrir WhatsApp", PendingIntent.getActivity(ctx, id + 1, wa, flags()))
         }
         try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
     }

@@ -88,11 +88,17 @@ class MainActivity : Pantalla() {
             val umbrales = listOfNotNull(v.aviso?.let { "aviso ${fmtUmbral(v, it)}" }, v.alerta?.let { "alerta ${fmtUmbral(v, it)}" })
                 .joinToString(" · ")
             val revisado = if (v.ultimaRevision > 0) " · revisado ${fmtFecha(v.ultimaRevision)}" else ""
-            if (v.objetivo == Objetivo.EN_EJECUCION)
+            if (v.objetivo == Objetivo.WA_BACKUP_DIA)
+                texto("Desde las ${fmtHora(v.horaInicio)} cada ${v.horas} h: avisa si falta la copia de las últimas 24 h$revisado", c, 12f)
+            else if (v.objetivo == Objetivo.EN_EJECUCION)
                 texto("Avisa al salir de la app y cada ${v.horas} h si sigue en ejecución$revisado", c, 12f)
             else texto("${v.metrica.etiqueta}: $umbrales · cada ${v.horas} h$revisado", c, 12f)
             c.setOnClickListener { startActivity(Intent(this, EditarVigilanciaActivity::class.java).putExtra("id", v.id)) }
             when {
+                v.objetivo == Objetivo.WA_BACKUP_DIA -> c.setOnLongClickListener {
+                    startActivity(Intent(this, ExplorarActivity::class.java).putExtra("objetivo", Objetivo.WA_BACKUPS.name))
+                    true
+                }
                 v.objetivo.deArchivos -> c.setOnLongClickListener {
                     startActivity(Intent(this, ExplorarActivity::class.java)
                         .putExtra("objetivo", v.objetivo.name).putExtra("param", v.param).putExtra("filtro", v.filtro.name))
@@ -194,6 +200,7 @@ class EditarVigilanciaActivity : Pantalla() {
             boton("Elegir app") { leer(); elegirApp { v.param = it; dibujar() } }
         }
         if (v.objetivo == Objetivo.EN_EJECUCION) { dibujarEjecucion(); return }
+        if (v.objetivo == Objetivo.WA_BACKUP_DIA) { dibujarBackup(); return }
         if (v.objetivo.deArchivos && v.objetivo != Objetivo.WA_BACKUPS) {
             selector("Tipo de archivo", Filtro.values().toList(), v.filtro, { it.etiqueta }) { v.filtro = it }
         }
@@ -252,6 +259,25 @@ class EditarVigilanciaActivity : Pantalla() {
         }
     }
 
+    /** Copia de seguridad de WhatsApp del día: sin umbrales; hora de inicio y frecuencia. */
+    private fun dibujarBackup() {
+        eAviso = null; eAlerta = null; eDias = null
+        v.metrica = Metrica.BACKUP_DIA
+        texto("Busca la copia de seguridad «${Medidor.BACKUP_WA}» (nombre exacto) en las carpetas de WhatsApp. Si no está, o su fecha de creación y de modificación tienen más de 24 horas, avisa «Copia de Seguridad WA Pendiente».", col, 12f)
+        selector("Empezar a vigilar cada día desde las", (0..23).toList(), v.horaInicio, { fmtHora(it) + " h" }) { v.horaInicio = it }
+        selector("Frecuencia (desde esa hora)", HORAS, v.horas, { "Cada $it h" }) { v.horas = it }
+        texto("Antes de esa hora no revisa. Mientras siga pendiente, avisa en cada revisión. «Revisar ahora» la revisa a cualquier hora.", col, 12f)
+        if (!Medidor.permisoArchivos(this)) texto("⚠ Falta el permiso de archivos: sin él no puede ver la copia.", col, 13f)
+        selector("Cómo avisar", Canal.values().toList(), v.canal, { it.etiqueta }) { v.canal = it }
+        sActiva = interruptor("Activa", v.activa)
+        boton("Guardar") { guardar() }
+        if (!nueva) boton("Eliminar") {
+            confirmar("Eliminar vigilancia", "¿Eliminar «${v.nombre}»?", "Eliminar") {
+                Datos.borrarVigilancia(this, v.id); Historial.quitar(v.id); Avisos.quitar(this, v.id); finish()
+            }
+        }
+    }
+
     private fun guardarEjecucion() {
         val lista = if (nueva && paquetes.isNotEmpty()) paquetes else listOfNotNull(v.param.ifBlank { null })
         if (lista.isEmpty()) { aviso("Elegí la app"); return }
@@ -277,6 +303,10 @@ class EditarVigilanciaActivity : Pantalla() {
     private fun guardar() {
         leer()
         if (v.objetivo == Objetivo.EN_EJECUCION) { guardarEjecucion(); return }
+        if (v.objetivo == Objetivo.WA_BACKUP_DIA) {
+            v.aviso = null; v.alerta = 24.0
+            if (v.nombre.isBlank()) v.nombre = "Copia de seguridad de WhatsApp"
+        }
         if (v.aviso == null && v.alerta == null) { aviso("Poné al menos un umbral (aviso o alerta)"); return }
         if (v.objetivo == Objetivo.CARPETA && v.param.isBlank()) { aviso("Elegí la carpeta"); return }
         if (v.objetivo == Objetivo.APP && v.param.isBlank()) { aviso("Elegí la app"); return }
