@@ -89,8 +89,15 @@ class MainActivity : Pantalla() {
                 .joinToString(" · ")
             val revisado = if (v.ultimaRevision > 0) " · revisado ${fmtFecha(v.ultimaRevision)}" else ""
             if (v.objetivo == Objetivo.WA_BACKUP_DIA) {
-                texto(Avisos.detalleCopiaWa(this), c, 12f)
-                texto("Desde las ${fmtHora(v.horaInicio)} cada ${v.horas} h: avisa si falta la copia de las últimas 24 h$revisado", c, 12f)
+                v.motivo?.let { if (v.nivel > 0) texto(it, c, 12f) }
+                texto(Avisos.detalleCopiaWa(this, v.archivoBackup), c, 12f)
+                val ahora = System.currentTimeMillis()
+                val estadoCopia = when {
+                    v.anuladaHasta > ahora -> " · anulada hasta ${fmtFecha(v.anuladaHasta)}"
+                    v.pospuestaHasta > ahora -> " · pospuesta hasta ${fmtFecha(v.pospuestaHasta)}"
+                    else -> ""
+                }
+                texto("Desde las ${fmtHora(v.horaInicio)} cada ${v.horas} h: «${v.archivoBackup}» de las últimas 24 h · ${v.alFallar.etiqueta}$estadoCopia$revisado", c, 12f)
             }
             else if (v.objetivo == Objetivo.EN_EJECUCION)
                 texto("Avisa al salir de la app y cada ${v.horas} h si sigue en ejecución$revisado", c, 12f)
@@ -151,6 +158,8 @@ class EditarVigilanciaActivity : Pantalla() {
     private lateinit var v: Vigilancia
     private var nueva = false
     private var eNombre: android.widget.EditText? = null
+    private var eArchivo: android.widget.EditText? = null
+    private var eBoton: android.widget.EditText? = null
     private var eDias: android.widget.EditText? = null
     private var eAviso: android.widget.EditText? = null
     private var eAlerta: android.widget.EditText? = null
@@ -175,6 +184,8 @@ class EditarVigilanciaActivity : Pantalla() {
     /** Pasa lo escrito en los campos a la vigilancia (antes de redibujar o guardar). */
     private fun leer() {
         eNombre?.let { v.nombre = it.text.toString().trim() }
+        eArchivo?.let { v.archivoBackup = it.text.toString().trim() }
+        eBoton?.let { v.botonCopia = it.text.toString().trim() }
         eDias?.let { v.dias = parseNum(it.text.toString())?.toInt() ?: v.dias }
         eAviso?.let { v.aviso = parseNum(it.text.toString()) }
         eAlerta?.let { v.alerta = parseNum(it.text.toString()) }
@@ -183,7 +194,7 @@ class EditarVigilanciaActivity : Pantalla() {
 
     private fun dibujar() {
         nuevaColumna()
-        eDias = null
+        eDias = null; eArchivo = null; eBoton = null
         eNombre = campo("Nombre (opcional)", v.nombre, numerico = false)
         selector("Qué vigilar", Objetivo.values().toList(), v.objetivo, { it.etiqueta }) { o ->
             if (o != v.objetivo) {
@@ -265,8 +276,9 @@ class EditarVigilanciaActivity : Pantalla() {
     private fun dibujarBackup() {
         eAviso = null; eAlerta = null; eDias = null
         v.metrica = Metrica.BACKUP_DIA
-        texto("Busca la copia de seguridad «${Medidor.BACKUP_WA}» (nombre exacto) en las carpetas de WhatsApp y, con el acceso a notificaciones, anota cuándo WhatsApp termina de subir la copia a Google. Toma la más nueva de las dos: si no hay ninguna de las últimas 24 horas, avisa «Copia de Seguridad WA Pendiente».", col, 12f)
-        texto(Avisos.detalleCopiaWa(this), col, 12f)
+        texto("Busca la copia de seguridad (nombre exacto) en las carpetas de WhatsApp y, con el acceso a notificaciones, anota cuándo WhatsApp termina de subir la copia a Google. Toma la más nueva de las dos: si no hay ninguna de las últimas 24 horas, o si el archivo más nuevo de la carpeta de copias no tiene ese nombre, avisa «Copia de Seguridad WA Pendiente».", col, 12f)
+        eArchivo = campo("Nombre del archivo de la copia", v.archivoBackup, numerico = false)
+        texto(Avisos.detalleCopiaWa(this, v.archivoBackup), col, 12f)
         if (!OyenteWa.activado(this)) {
             texto("⚠ Sin el acceso a notificaciones solo mira el archivo local, no la copia en Google.", col, 13f)
             boton("Dar acceso a notificaciones") { leer(); OyenteWa.abrirAjustes(this) }
@@ -275,6 +287,34 @@ class EditarVigilanciaActivity : Pantalla() {
         selector("Frecuencia (desde esa hora)", HORAS, v.horas, { "Cada $it h" }) { v.horas = it }
         texto("Antes de esa hora no revisa. Mientras siga pendiente, avisa en cada revisión. «Revisar ahora» la revisa a cualquier hora.", col, 12f)
         if (!Medidor.permisoArchivos(this)) texto("⚠ Falta el permiso de archivos: sin él no puede ver la copia.", col, 13f)
+        selector("Si está pendiente", AlFallar.values().toList(), v.alFallar, { it.etiqueta }) { if (it != v.alFallar) { leer(); v.alFallar = it; dibujar() } }
+        when (v.alFallar) {
+            AlFallar.COPIA_SOLA -> texto("Con el teléfono desbloqueado, el asistente abre WhatsApp → Ajustes → Chats → Copia de seguridad y toca el botón (como mucho cada 20 min). Bloqueado: queda la notificación con «Hacer copia ahora» y se vuelve a intentar en la próxima revisión.", col, 12f)
+            AlFallar.PREGUNTAR -> {
+                texto("Aparece una pantalla como la de una alarma (también con el teléfono bloqueado) con: Hacer copia ahora, Posponer, Anular (hasta mañana a la hora de inicio) o Ir a DiskAlert.", col, 12f)
+                selector("Posponer", listOf(5, 10, 15, 30, 60, 120), v.posponerMin, { "$it min" }) { v.posponerMin = it }
+                if (!Avisos.puedePantallaCompleta(this)) {
+                    texto("⚠ Falta el permiso «Notificaciones de pantalla completa»: sin él, con el teléfono bloqueado solo llega la notificación.", col, 13f)
+                    boton("Dar permiso de pantalla completa") {
+                        leer()
+                        try { startActivity(android.content.Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", android.net.Uri.parse("package:$packageName"))) }
+                        catch (e: Exception) { aviso("Buscalo en Ajustes → Apps → DiskAlert") }
+                    }
+                }
+            }
+            AlFallar.AVISAR -> texto("Solo la notificación, con el botón «Hacer copia ahora».", col, 12f)
+        }
+        eBoton = campo("Texto del botón de copia en WhatsApp (si hay varios, separados por coma)", v.botonCopia, numerico = false)
+        texto("Se toca el primero que aparezca con ese texto exacto (sin importar mayúsculas ni tildes).", col, 12f)
+        if (v.alFallar != AlFallar.AVISAR && !Asistente.activado(this)) {
+            texto("⚠ Para hacer la copia sola hay que activar el asistente de DiskAlert en Accesibilidad.", col, 13f)
+            boton("Activar el asistente") { leer(); Asistente.abrirAjustes(this) }
+        }
+        boton("Probar la copia ahora") {
+            leer()
+            if (!Asistente.activado(this)) { aviso("Primero activá el asistente de DiskAlert en Accesibilidad"); Asistente.abrirAjustes(this) }
+            else CopiaWa.hacer(this, v, "prueba")
+        }
         selector("Cómo avisar", Canal.values().toList(), v.canal, { it.etiqueta }) { v.canal = it }
         sActiva = interruptor("Activa", v.activa)
         boton("Guardar") { guardar() }
@@ -313,6 +353,10 @@ class EditarVigilanciaActivity : Pantalla() {
         if (v.objetivo == Objetivo.WA_BACKUP_DIA) {
             v.aviso = null; v.alerta = 24.0
             if (v.nombre.isBlank()) v.nombre = "Copia de seguridad de WhatsApp"
+            if (v.archivoBackup.isBlank()) { aviso("Poné el nombre del archivo de la copia"); return }
+            if (v.botonCopia.isBlank()) v.botonCopia = BOTONES_COPIA_WA
+            v.pospuestaHasta = 0; v.anuladaHasta = 0; v.ultimoIntentoCopia = 0; v.motivo = null
+            Avisos.quitarAlarma(this, v)
         }
         if (v.aviso == null && v.alerta == null) { aviso("Poné al menos un umbral (aviso o alerta)"); return }
         if (v.objetivo == Objetivo.CARPETA && v.param.isBlank()) { aviso("Elegí la carpeta"); return }

@@ -20,7 +20,7 @@ import android.widget.Toast
 // vigilada y quedó en ejecución.
 // ---------------------------------------------------------------------------------------------
 
-enum class AccionApp { FORZAR, CACHE, LIMPIAR, PLAY }
+enum class AccionApp { FORZAR, CACHE, LIMPIAR, PLAY, COPIA_WA }
 
 class Asistente : AccessibilityService() {
 
@@ -37,6 +37,8 @@ class Asistente : AccessibilityService() {
         var iguales = 0
         var etapaDesde = System.currentTimeMillis()   // cuándo empezó el paso actual (Play Store: cada paso tiene su espera)
         var reintentos = 0
+        var botones: List<String> = emptyList()   // COPIA_WA: textos del botón de WhatsApp
+        var origen = ""                           // COPIA_WA: automática / a mano / pantalla de alarma
     }
 
     companion object {
@@ -71,6 +73,35 @@ class Asistente : AccessibilityService() {
         private val T_PERFIL = listOf("cuenta y config", "menu de la cuenta", "cuenta de google", "accediste como",
             "sesion iniciada", "account and settings", "account menu", "signed in as", "google account",
             "abrir panel", "menu de navegacion", "mostrar menu", "open navigation", "navigation drawer")
+
+        // ---------------------------------------------------------- Copia de seguridad de WhatsApp
+        const val WA = "com.whatsapp"
+        private const val ESPERA_COPIA = 60_000L
+        private val T_MAS_OPCIONES = listOf("Más opciones", "Mas opciones", "More options")
+        private val T_AJUSTES = listOf("Ajustes", "Configuración", "Configuracion", "Settings")
+        private val T_CHATS = listOf("Chats")
+        private val T_COPIA = listOf("Copia de seguridad", "Copia de seguridad de chats", "Copia de seguridad de los chats", "Chat backup")
+
+        /** Abre WhatsApp y va a Ajustes → Chats → Copia de seguridad → botón (uno de [botones], texto exacto). */
+        fun copiaWhatsApp(ctx: Context, botones: List<String>, origen: String): Boolean {
+            val s = instancia ?: return false
+            if (tarea != null || loteActivo || rutinaActiva) return false
+            val i = ctx.packageManager.getLaunchIntentForPackage(WA) ?: run {
+                Registro.agregar(ctx, "Copia de WhatsApp ($origen): WhatsApp no está instalado"); return false
+            }
+            tarea = Tarea(WA, AccionApp.COPIA_WA, null).also { it.botones = botones; it.origen = origen }
+            s.arrancar()
+            Registro.agregar(ctx, "Copia de WhatsApp ($origen): empieza")
+            return try {
+                // Desde el servicio (Android deja que la accesibilidad abra apps aunque DiskAlert no esté a la vista).
+                s.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+                true
+            } catch (e: Exception) {
+                tarea = null
+                Registro.agregar(ctx, "Copia de WhatsApp ($origen): no se pudo abrir WhatsApp")
+                false
+            }
+        }
 
         private val rutina = ArrayDeque<Pair<String, AccionApp>>()
         @Volatile var rutinaActiva = false
@@ -273,11 +304,15 @@ class Asistente : AccessibilityService() {
 
     private fun paso() {
         val t = tarea ?: return
-        val vencido = if (t.accion == AccionApp.PLAY) System.currentTimeMillis() - t.etapaDesde > esperaPlay(t.paso)
-                      else System.currentTimeMillis() - t.desde > ESPERA
+        val vencido = when (t.accion) {
+            AccionApp.PLAY -> System.currentTimeMillis() - t.etapaDesde > esperaPlay(t.paso)
+            AccionApp.COPIA_WA -> System.currentTimeMillis() - t.desde > ESPERA_COPIA
+            else -> System.currentTimeMillis() - t.desde > ESPERA
+        }
         if (vencido) {
             diagnostico(t)
-            fin(t, false, "No se encontró el botón a tiempo: hacelo a mano en la ficha.")
+            fin(t, false, if (t.accion == AccionApp.COPIA_WA) "No se pudo hacer la copia sola: hacela a mano en WhatsApp."
+                          else "No se encontró el botón a tiempo: hacelo a mano en la ficha.")
             return
         }
         h.postDelayed(procesar, 500)      // vuelve a mirar mientras la tarea siga
@@ -289,6 +324,7 @@ class Asistente : AccessibilityService() {
             AccionApp.CACHE -> cache(t, root, paqueteVentana)
             AccionApp.LIMPIAR -> limpiarCache(t, root, paqueteVentana)
             AccionApp.PLAY -> playStore(t, root, paqueteVentana)
+            AccionApp.COPIA_WA -> copiaWa(t, root, paqueteVentana)
         }
     }
 
@@ -369,7 +405,7 @@ class Asistente : AccessibilityService() {
      *  Mira qué hay en pantalla en cada vuelta (no depende de por dónde entró). */
     private fun playStore(t: Tarea, root: AccessibilityNodeInfo, ventana: String) {
         // El menú de la cuenta es una ventana aparte: se busca en todas las ventanas de Play Store (la de arriba primero).
-        val raices = raicesPlay(root, ventana)
+        val raices = raicesDe(PLAY, root, ventana)
         if (raices.isEmpty()) return
         val ahora = System.currentTimeMillis()
         if (t.vistaDesde == 0L) { t.vistaDesde = ahora; t.ultimo = ahora }
@@ -434,18 +470,69 @@ class Asistente : AccessibilityService() {
         t.ultimo = ahora
     }
 
-    /** Raíces de las ventanas de Play Store en pantalla (la de arriba primero); si no hay lista de ventanas, la activa. */
-    private fun raicesPlay(root: AccessibilityNodeInfo, ventana: String): List<AccessibilityNodeInfo> {
+    /** Raíces de las ventanas de esa app en pantalla (la de arriba primero); si no hay lista de ventanas, la activa. */
+    private fun raicesDe(pkg: String, root: AccessibilityNodeInfo, ventana: String): List<AccessibilityNodeInfo> {
         val l = ArrayList<AccessibilityNodeInfo>()
         try {
             val ws = windows.sortedByDescending { it.layer }
             for (w in ws) {
                 val r = w.root ?: continue
-                if (r.packageName?.toString() == PLAY) l.add(r)
+                if (r.packageName?.toString() == pkg) l.add(r)
             }
         } catch (x: Exception) { }
-        if (l.isEmpty() && ventana == PLAY) l.add(root)
+        if (l.isEmpty() && ventana == pkg) l.add(root)
         return l
+    }
+
+    /** WhatsApp: menú ⋮ → «Ajustes» → «Chats» → «Copia de seguridad» → botón configurado (solo texto exacto, para no
+     *  tocar por error filas como «Guardar en Google Drive»). Si un paso no se ve, desliza la pantalla buscándolo. */
+    private fun copiaWa(t: Tarea, root: AccessibilityNodeInfo, ventana: String) {
+        if (t.paso >= 9) return
+        val raices = raicesDe(WA, root, ventana)
+        if (raices.isEmpty()) return
+        val ahora = System.currentTimeMillis()
+        if (ahora - t.ultimo < 1200) return          // deja que abra cada pantalla
+        fun siguiente(n: Int) { t.paso = n; t.ultimo = ahora; t.vistaDesde = 0; t.scrolls = 0; t.haciaAtras = false }
+        when (t.paso) {
+            0 -> {
+                val aj = enAlguna(raices) { exacto(it, T_AJUSTES) }
+                if (aj != null) { if (tocar(aj)) siguiente(1); return }
+                val mas = enAlguna(raices) { buscar(it, T_MAS_OPCIONES) }
+                if (mas != null && tocar(mas)) t.ultimo = ahora
+            }
+            1 -> {
+                val c = enAlguna(raices) { exacto(it, T_CHATS) }
+                if (c != null) { if (tocar(c)) siguiente(2) } else desplazar(t, raices[0])
+            }
+            2 -> {
+                val c = enAlguna(raices) { buscar(it, T_COPIA) }
+                if (c != null) { if (tocar(c)) siguiente(3) } else desplazar(t, raices[0])
+            }
+            3 -> {
+                val b = enAlguna(raices) { exacto(it, t.botones) }
+                if (b == null) { desplazar(t, raices[0]); return }
+                if (!b.isEnabled) return                 // WhatsApp todavía está guardando otra copia
+                if (tocar(b)) {
+                    t.paso = 9
+                    t.firma = (b.text ?: b.contentDescription)?.toString()?.trim() ?: ""
+                    h.postDelayed({ fin(t, true, "WhatsApp está haciendo la copia de seguridad") }, 1500)
+                }
+            }
+        }
+    }
+
+    /** Nodo cuyo texto o descripción es exactamente uno de los textos (sin acentos ni mayúsculas). */
+    private fun exacto(root: AccessibilityNodeInfo, textos: List<String>): AccessibilityNodeInfo? {
+        val buscados = textos.map { normal(it) }
+        val pila = ArrayList<AccessibilityNodeInfo>(); pila.add(root)
+        var vistos = 0
+        while (pila.isNotEmpty() && vistos < 2000) {
+            val n = pila.removeAt(0); vistos++
+            val tx = normal(n.text ?: n.contentDescription)
+            if (tx.isNotEmpty() && tx in buscados) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { pila.add(it) }
+        }
+        return null
     }
 
     private fun <T> enAlguna(raices: List<AccessibilityNodeInfo>, f: (AccessibilityNodeInfo) -> T?): T? {
@@ -525,6 +612,15 @@ class Asistente : AccessibilityService() {
             if (!ok) rutinaNotas.add("no se pudo $que" + (if (mensaje != null) " ($mensaje)" else ""))
             if (t.accion == AccionApp.PLAY && mensaje != null) h.post { Toast.makeText(applicationContext, mensaje, Toast.LENGTH_LONG).show() }
             h.postDelayed({ siguienteRutina(applicationContext) }, 500)
+            return
+        }
+        if (t.accion == AccionApp.COPIA_WA) {
+            val boton = t.firma.ifBlank { t.botones.joinToString(" / ") }
+            Registro.agregar(applicationContext, "Copia de WhatsApp (${t.origen}): " +
+                (if (ok) "tocó «$boton»" else "no la pudo hacer (${mensaje ?: "sin detalle"})"))
+            // Revisa de nuevo en unos minutos (la subida a Google también la detecta el oyente de notificaciones).
+            if (ok) CopiaWa.programarRevision(applicationContext, System.currentTimeMillis() + 3 * 60_000L)
+            if (mensaje != null) h.post { Toast.makeText(applicationContext, mensaje, Toast.LENGTH_LONG).show() }
             return
         }
         if (t.accion == AccionApp.LIMPIAR) {

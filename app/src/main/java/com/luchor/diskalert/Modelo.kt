@@ -21,7 +21,7 @@ enum class Objetivo(val etiqueta: String, val deArchivos: Boolean) {
     WA_MEDIA("Archivos de WhatsApp (fotos, videos, audios…)", true),
     CAMARA("Cámara (fotos y videos)", true),
     CAPTURAS("Capturas de pantalla", true),
-    WA_BACKUP_DIA("Copia de seguridad de WhatsApp del día (msgstore.db.crypt14)", false);
+    WA_BACKUP_DIA("Copia de seguridad de WhatsApp del día", false);
 
     companion object {
         val deArchivos get() = values().filter { it.deArchivos }
@@ -51,6 +51,15 @@ enum class Metrica(val etiqueta: String, val unidad: String, val inversa: Boolea
         }
     }
 }
+
+/** Qué hacer cuando la copia de WhatsApp está pendiente. */
+enum class AlFallar(val etiqueta: String) {
+    AVISAR("Solo avisar"),
+    COPIA_SOLA("Hacer la copia sola (con el asistente)"),
+    PREGUNTAR("Preguntarme con pantalla de alarma")
+}
+
+const val BOTONES_COPIA_WA = "Guardar, Crear copia de seguridad, Realizar copia de seguridad, Back up"
 
 enum class Canal(val etiqueta: String) {
     SONIDO("Notificación con sonido"),
@@ -96,6 +105,14 @@ class Vigilancia(
     var canal: Canal = Canal.SONIDO,
     var activa: Boolean = true,
     var horaInicio: Int = 8,         // WA_BACKUP_DIA: desde qué hora del día se vigila
+    var archivoBackup: String = Medidor.BACKUP_WA,   // WA_BACKUP_DIA: nombre exacto de la copia local
+    var botonCopia: String = BOTONES_COPIA_WA,       // WA_BACKUP_DIA: texto(s) del botón de WhatsApp, separados por coma
+    var alFallar: AlFallar = AlFallar.AVISAR,        // WA_BACKUP_DIA: qué hacer si está pendiente
+    var posponerMin: Int = 30,
+    var pospuestaHasta: Long = 0,
+    var anuladaHasta: Long = 0,
+    var ultimoIntentoCopia: Long = 0,
+    var motivo: String? = null,      // WA_BACKUP_DIA: por qué quedó pendiente
     // Estado (lo completa el Motor)
     var ultimaRevision: Long = 0,
     var valor: Double? = null,
@@ -108,6 +125,9 @@ class Vigilancia(
         .put("filtro", filtro.name).put("metrica", metrica.name).put("dias", dias)
         .put("aviso", aviso ?: JSONObject.NULL).put("alerta", alerta ?: JSONObject.NULL)
         .put("horas", horas).put("canal", canal.name).put("activa", activa).put("horaInicio", horaInicio)
+        .put("archivoBackup", archivoBackup).put("botonCopia", botonCopia).put("alFallar", alFallar.name)
+        .put("posponerMin", posponerMin).put("pospuestaHasta", pospuestaHasta).put("anuladaHasta", anuladaHasta)
+        .put("ultimoIntentoCopia", ultimoIntentoCopia).put("motivo", motivo ?: JSONObject.NULL)
         .put("ultimaRevision", ultimaRevision).put("valor", valor ?: JSONObject.NULL)
         .put("nivel", nivel).put("ultimoAviso", ultimoAviso).put("error", error ?: JSONObject.NULL)
 
@@ -128,6 +148,14 @@ class Vigilancia(
             canal = enumDe(j.optString("canal"), Canal.SONIDO),
             activa = j.optBoolean("activa", true),
             horaInicio = j.optInt("horaInicio", 8),
+            archivoBackup = j.optString("archivoBackup").ifBlank { Medidor.BACKUP_WA },
+            botonCopia = j.optString("botonCopia").ifBlank { BOTONES_COPIA_WA },
+            alFallar = enumDe(j.optString("alFallar"), AlFallar.AVISAR),
+            posponerMin = j.optInt("posponerMin", 30),
+            pospuestaHasta = j.optLong("pospuestaHasta"),
+            anuladaHasta = j.optLong("anuladaHasta"),
+            ultimoIntentoCopia = j.optLong("ultimoIntentoCopia"),
+            motivo = if (j.isNull("motivo")) null else j.optString("motivo").ifBlank { null },
             ultimaRevision = j.optLong("ultimaRevision"),
             valor = j.dbl("valor"),
             nivel = j.optInt("nivel"),

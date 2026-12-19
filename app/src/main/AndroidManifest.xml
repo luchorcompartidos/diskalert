@@ -20,6 +20,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Instalar la versión nueva descargada desde la app (Android siempre pide confirmar). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Pantalla de alarma de la copia de WhatsApp (Android 14+ pide habilitarlo en Ajustes). -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <application
         android:name=".DiskAlertApp"
@@ -70,6 +72,17 @@
         <activity android:name=".AccionAppActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" />
+
+        <!-- Copia de WhatsApp: «Hacer copia ahora» (invisible) y pantalla de alarma (también con el teléfono bloqueado). -->
+        <activity android:name=".CopiaAhoraActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" />
+        <activity android:name=".AlarmaCopiaActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:launchMode="singleTop" android:excludeFromRecents="true" android:taskAffinity=""
+            android:showWhenLocked="true" android:turnScreenOn="true"
+            tools:targetApi="27" />
+        <receiver android:name=".CopiaReceiver" android:exported="false" />
 
         <!-- Asistente (accesibilidad): toca «Forzar detención» y «Almacenamiento y caché» en la ficha de la app. -->
         <service

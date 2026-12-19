@@ -259,7 +259,7 @@ object Medidor {
                 val google = OyenteWa.fin(ctx)
                 val permiso = permisoArchivos(ctx)
                 if (!permiso && google == 0L) return Medicion(error = "Falta el permiso de archivos")
-                val local = if (permiso) backupWa()?.let { fechaBackup(it) } ?: 0L else 0L
+                val local = if (permiso) backupWa(v.archivoBackup)?.let { fechaBackup(it) } ?: 0L else 0L
                 val t = maxOf(local, google)
                 if (t == 0L) return Medicion(cantidad = 0)
                 return Medicion(bytes = maxOf(0L, ahora - t), cantidad = 1)
@@ -294,16 +294,25 @@ object Medidor {
 
     const val BACKUP_WA = "msgstore.db.crypt14"
 
-    /** Copia de seguridad de WhatsApp (nombre exacto) más nueva de las dos carpetas posibles; null = no está. */
-    fun backupWa(): File? {
+    /** Carpetas de copias de WhatsApp (no Business). */
+    private fun carpetasBackupWa(): List<File> {
         val e = ext()
-        return listOf(File(e, "Android/media/com.whatsapp/WhatsApp/Databases/$BACKUP_WA"), File(e, "WhatsApp/Databases/$BACKUP_WA"))
-            .filter { it.isFile }.maxByOrNull { fechaBackup(it) }
+        return listOf(File(e, "Android/media/com.whatsapp/WhatsApp/Databases"), File(e, "WhatsApp/Databases"))
     }
 
+    /** Copia de seguridad de WhatsApp (nombre exacto) más nueva de las dos carpetas posibles; null = no está. */
+    fun backupWa(nombre: String = BACKUP_WA): File? =
+        carpetasBackupWa().map { File(it, nombre) }.filter { it.isFile }.maxByOrNull { fechaBackup(it) }
+
+    /** El archivo más nuevo de las carpetas de copias de WhatsApp (cualquier nombre, sin ocultos); null = no hay ninguno.
+     *  Se compara por fecha de modificación: al renombrar la copia anterior con su fecha, WhatsApp no la cambia. */
+    fun masNuevoBackupWa(): File? =
+        carpetasBackupWa().flatMap { d -> d.listFiles()?.filter { it.isFile && !it.name.startsWith(".") }.orEmpty() }
+            .maxByOrNull { it.lastModified() }
+
     /** Fecha del archivo local de copia (0 = no está o falta el permiso). */
-    fun fechaBackupLocal(ctx: Context): Long =
-        if (permisoArchivos(ctx)) backupWa()?.let { fechaBackup(it) } ?: 0L else 0L
+    fun fechaBackupLocal(ctx: Context, nombre: String = BACKUP_WA): Long =
+        if (permisoArchivos(ctx)) backupWa(nombre)?.let { fechaBackup(it) } ?: 0L else 0L
 
     /** La más nueva entre fecha de modificación y de creación (la de creación solo existe en Android 8+). */
     fun fechaBackup(f: File): Long {

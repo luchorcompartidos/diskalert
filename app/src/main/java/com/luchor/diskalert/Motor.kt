@@ -89,7 +89,8 @@ object Motor {
         }
     }
 
-    /** Copia de seguridad de WhatsApp: alerta si no está o tiene más de 24 h; avisa en cada revisión mientras siga pendiente. */
+    /** Copia de seguridad de WhatsApp: pendiente si no está, tiene más de 24 h o el archivo más nuevo de la carpeta
+     *  no es el configurado. Según la vigilancia: solo avisa, hace la copia sola o pregunta con pantalla de alarma. */
     private fun evaluarBackup(ctx: Context, v: Vigilancia, ahora: Long) {
         val m = Medidor.medir(ctx, v, null, ahora)
         v.ultimaRevision = ahora
@@ -97,10 +98,63 @@ object Motor {
         v.error = null
         val valor = Medidor.valor(v, m, ahora)
         v.valor = valor
-        val pendiente = valor == null || valor < 0 || valor > 24
+        v.motivo = when {
+            valor == null || valor < 0 -> "No se encontró «${v.archivoBackup}» ni una subida a Google."
+            valor > 24 -> "La última copia es de hace ${fmtHoras(valor)}: tiene más de 24 h."
+            else -> otroMasNuevo(ctx, v)?.let { "El archivo más nuevo de la carpeta de copias es «$it», no «${v.archivoBackup}»." }
+        }
+        val pendiente = v.motivo != null
         v.nivel = if (pendiente) 2 else 0
-        if (!pendiente) Avisos.quitar(ctx, v.id)
-        else if (v.canal != Canal.PANEL) { Avisos.vigilancia(ctx, v); v.ultimoAviso = ahora }
+        if (!pendiente) {
+            v.pospuestaHasta = 0; v.anuladaHasta = 0
+            Avisos.quitar(ctx, v.id); Avisos.quitarAlarma(ctx, v)
+            return
+        }
+        if (ahora < v.anuladaHasta) { Avisos.quitar(ctx, v.id); Avisos.quitarAlarma(ctx, v); return }
+        if (ahora < v.pospuestaHasta) return          // al vencer, la alarma de «Posponer» vuelve a revisar
+        when (v.alFallar) {
+            AlFallar.PREGUNTAR -> { Avisos.alarmaCopia(ctx, v); v.ultimoAviso = ahora; return }
+            AlFallar.COPIA_SOLA ->
+                // Solo con el teléfono desbloqueado (el asistente no puede tocar con la pantalla bloqueada) y
+                // como mucho cada 20 min; si no se puede, queda la notificación con «Hacer copia ahora».
+                if (ahora - v.ultimoIntentoCopia > 20 * 60_000L && CopiaWa.puedeAhora(ctx)) {
+                    v.ultimoIntentoCopia = ahora
+                    CopiaWa.hacer(ctx, v, "automática")
+                }
+            AlFallar.AVISAR -> {}
+        }
+        if (v.canal != Canal.PANEL) { Avisos.vigilancia(ctx, v); v.ultimoAviso = ahora }
+    }
+
+    /** Nombre del archivo más nuevo de la carpeta de copias si no es el configurado (null = está bien o no se puede ver). */
+    private fun otroMasNuevo(ctx: Context, v: Vigilancia): String? {
+        if (!Medidor.permisoArchivos(ctx)) return null
+        val f = Medidor.masNuevoBackupWa() ?: return null
+        return if (f.name == v.archivoBackup) null else f.name
+    }
+
+    /** «Posponer» / «Anular» desde la pantalla de alarma o su notificación. */
+    fun decisionCopia(ctx: Context, id: String, posponer: Boolean) {
+        if (!lock.tryLock(20, java.util.concurrent.TimeUnit.SECONDS)) return
+        try {
+            val app = ctx.applicationContext
+            Datos.cargar(app)
+            val v = Datos.copiaVigilancias().firstOrNull { it.id == id } ?: return
+            val ahora = System.currentTimeMillis()
+            if (posponer) {
+                v.pospuestaHasta = ahora + v.posponerMin * 60_000L
+                CopiaWa.programarRevision(app, v.pospuestaHasta)
+                Registro.agregar(app, "Copia de WhatsApp: pospuesta ${v.posponerMin} min")
+            } else {
+                v.anuladaHasta = CopiaWa.proximoInicio(v, ahora)
+                Registro.agregar(app, "Copia de WhatsApp: anulada hasta ${fmtFecha(v.anuladaHasta)}")
+                Avisos.quitar(app, v.id)
+            }
+            Avisos.quitarAlarma(app, v)
+            Datos.guardar(app)
+        } finally {
+            lock.unlock()
+        }
     }
 
     /** Al terminar la subida de la copia de WhatsApp a Google (lo detecta OyenteWa): revisa ya, a cualquier hora. */
@@ -259,6 +313,7 @@ object Avisos {
     private const val C_ALERTA = "alertas"
     private const val C_SILENCIO = "silenciosas"
     private const val C_REGLAS = "reglas"
+    private const val C_COPIA = "copia_wa_alarma"
 
     private fun nm(ctx: Context) = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -268,6 +323,7 @@ object Avisos {
         nm.createNotificationChannel(NotificationChannel(C_ALERTA, "Alertas de espacio", NotificationManager.IMPORTANCE_DEFAULT))
         nm.createNotificationChannel(NotificationChannel(C_SILENCIO, "Avisos silenciosos", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(C_REGLAS, "Reglas de borrado", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(C_COPIA, "Copia de WhatsApp (pantalla de alarma)", NotificationManager.IMPORTANCE_HIGH))
     }
 
     private fun flags(): Int =
@@ -316,10 +372,10 @@ object Avisos {
     }
 
     /** «Archivo local: … · Google: …» para la tarjeta y la notificación. */
-    fun detalleCopiaWa(ctx: Context): String {
+    fun detalleCopiaWa(ctx: Context, nombre: String = Medidor.BACKUP_WA): String {
         val ahora = System.currentTimeMillis()
         fun hace(t: Long) = "hace " + fmtHoras(maxOf(0L, ahora - t) / 3_600_000.0)
-        val local = Medidor.fechaBackupLocal(ctx)
+        val local = Medidor.fechaBackupLocal(ctx, nombre)
         val g = OyenteWa.fin(ctx)
         val f = OyenteWa.fallo(ctx)
         val sLocal = "Archivo local: " + if (local > 0) hace(local) else "no está"
@@ -335,19 +391,62 @@ object Avisos {
     /** Copia de seguridad de WhatsApp pendiente. */
     fun backupWa(ctx: Context, v: Vigilancia) {
         val id = idDe(v.id)
-        val x = v.valor
-        val texto = (if (x == null || x < 0) "No se encontró ${Medidor.BACKUP_WA} ni una subida a Google."
-                    else "La última copia es de hace ${fmtHoras(x)}: tiene más de 24 h.") + " " + detalleCopiaWa(ctx)
+        val texto = (v.motivo ?: "Falta la copia de las últimas 24 h.") + " " + detalleCopiaWa(ctx, v.archivoBackup)
+        val extra = when {
+            v.alFallar == AlFallar.COPIA_SOLA && !Asistente.activado(ctx) -> " Para que se haga sola, activá el asistente de DiskAlert."
+            v.alFallar == AlFallar.COPIA_SOLA -> " Se hace sola con el teléfono desbloqueado; si no, tocá «Hacer copia ahora»."
+            else -> " Tocá «Hacer copia ahora» o en WhatsApp: Ajustes → Chats → Copia de seguridad."
+        }
         val b = builder(ctx, if (v.canal == Canal.SILENCIOSA) C_SILENCIO else C_ALERTA, v.canal == Canal.SONIDO)
             .setContentTitle("Copia de Seguridad WA Pendiente").setContentText(texto)
-            .setStyle(Notification.BigTextStyle().bigText(texto + " En WhatsApp: Ajustes → Chats → Copia de seguridad → Guardar."))
+            .setStyle(Notification.BigTextStyle().bigText(texto + extra))
             .setContentIntent(abrir(ctx, MainActivity::class.java, id))
+            .addAction(0, "Hacer copia ahora", abrir(ctx, CopiaAhoraActivity::class.java, id + 2) { putExtra("vig", v.id) })
         ctx.packageManager.getLaunchIntentForPackage("com.whatsapp")?.let { wa ->
             wa.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             b.addAction(0, "Abrir WhatsApp", PendingIntent.getActivity(ctx, id + 1, wa, flags()))
         }
         try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
     }
+
+    private fun idAlarma(v: Vigilancia) = idDe("alarma_" + v.id)
+
+    fun quitarAlarma(ctx: Context, v: Vigilancia) = try { nm(ctx).cancel(idAlarma(v)) } catch (e: Exception) { }
+
+    private fun decision(ctx: Context, v: Vigilancia, accion: String, req: Int): PendingIntent {
+        val i = Intent(ctx, CopiaReceiver::class.java).setAction(accion).putExtra("vig", v.id)
+        return PendingIntent.getBroadcast(ctx, req, i, flags())
+    }
+
+    /** Copia pendiente con pantalla de alarma: con el teléfono en uso la pantalla aparece encima de todo (con el
+     *  asistente activado); bloqueado o con la pantalla apagada, la muestra Android como una alarma. */
+    @Suppress("DEPRECATION")
+    fun alarmaCopia(ctx: Context, v: Vigilancia) {
+        val id = idAlarma(v)
+        val pantalla = Intent(ctx, AlarmaCopiaActivity::class.java).putExtra("vig", v.id)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+        val pi = PendingIntent.getActivity(ctx, id, pantalla, flags())
+        val texto = v.motivo ?: "Falta la copia de las últimas 24 h."
+        val b = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, C_COPIA)
+                 else Notification.Builder(ctx).setPriority(Notification.PRIORITY_MAX).setDefaults(Notification.DEFAULT_ALL))
+            .setSmallIcon(R.drawable.ic_notif).setColor(Color.parseColor("#1565C0"))
+            .setContentTitle("Copia de Seguridad WA Pendiente").setContentText(texto)
+            .setStyle(Notification.BigTextStyle().bigText(texto))
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setContentIntent(pi).setFullScreenIntent(pi, true).setAutoCancel(true)
+            .addAction(0, "Hacer copia", abrir(ctx, CopiaAhoraActivity::class.java, id + 1) { putExtra("vig", v.id) })
+            .addAction(0, "Posponer ${v.posponerMin} min", decision(ctx, v, CopiaReceiver.POSPONER, id + 2))
+            .addAction(0, "Anular", decision(ctx, v, CopiaReceiver.ANULAR, id + 3))
+        try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
+        // Teléfono en uso: Android solo mostraría un aviso arriba; se abre la pantalla encima (como una alarma).
+        if (CopiaWa.enUso(ctx)) Asistente.instancia?.let { s ->
+            try { s.startActivity(pantalla) } catch (e: Exception) { }
+        }
+    }
+
+    /** Android 14+: la pantalla de alarma necesita el permiso «Notificaciones de pantalla completa». */
+    fun puedePantallaCompleta(ctx: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 34) nm(ctx).canUseFullScreenIntent() else true
 
     private fun accionApp(ctx: Context, pkg: String, accion: AccionApp, vig: String?, req: Int): PendingIntent {
         val i = Intent(ctx, AccionAppActivity::class.java)

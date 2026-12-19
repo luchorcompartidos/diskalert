@@ -75,7 +75,7 @@ fun fmtValor(v: Vigilancia, x: Double?): String {
         Metrica.OCUPADO_GB, Metrica.LIBRE_GB -> fmtBytes((x * GB).toLong())
         Metrica.EN_EJECUCION -> if (x >= 1) "En ejecución" else "Detenida"
         Metrica.BACKUP_DIA -> when {
-            x < 0 -> "No hay copia (${Medidor.BACKUP_WA})"
+            x < 0 -> "No hay copia (${v.archivoBackup})"
             x > 24 -> "Copia vieja: de hace ${fmtHoras(x)}"
             else -> "Copia al día: de hace ${fmtHoras(x)}"
         }
