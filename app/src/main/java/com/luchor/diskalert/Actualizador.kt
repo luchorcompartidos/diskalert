@@ -34,7 +34,7 @@ import java.net.URL
 object Actualizador {
     private const val NOMBRE = "DiskAlert"
     private const val APK = "diskalert"
-    private const val ICONO = R.drawable.ic_notif
+    private val ICONO = R.drawable.ic_notif
     private const val PREFS = "actualizador"
     private const val MIME = "application/vnd.android.package-archive"
     private const val CANAL = "versiones_v1"
