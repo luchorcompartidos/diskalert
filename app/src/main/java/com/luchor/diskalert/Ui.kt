@@ -109,6 +109,10 @@ abstract class Pantalla : Activity() {
         if (this !is MainActivity) actionBar?.setDisplayHomeAsUpEnabled(true)
     }
 
+    // Versión nueva: consulta al abrir, al volver y cada 30 min con la app a la vista (Actualizador.kt).
+    override fun onResume() { super.onResume(); Actualizador.mostrada(this) }
+    override fun onPause() { Actualizador.oculta(this); super.onPause() }
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (item.itemId == android.R.id.home) { finish(); return true }
         return super.onOptionsItemSelected(item)

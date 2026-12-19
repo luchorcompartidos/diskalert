@@ -14,8 +14,6 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import java.net.HttpURLConnection
-import java.net.URL
 
 enum class OrdenCache(val etiqueta: String) { CACHE(ET_CACHE), APP(ET_TAM_APP), APP_CACHE(ET_TAM_APP_CACHE) }
 
@@ -344,7 +342,7 @@ class AjustesActivity : Pantalla() {
         titulo("Versión")
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "?"
         texto("DiskAlert ${versionApp(this)} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · $abi", col, 13f)
-        boton("Buscar versión nueva") { buscarVersion() }
+        boton("Buscar versión nueva") { Actualizador.buscarAhora(this) }
         boton("Ver cambios de cada versión (Releases)") { abrirWeb("https://github.com/$REPO/releases") }
     }
 
@@ -352,40 +350,4 @@ class AjustesActivity : Pantalla() {
         try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (e: Exception) { aviso("No hay navegador") }
     }
 
-    private fun buscarVersion() {
-        var ultima: String? = null
-        aviso("Consultando…")
-        enSegundoPlano({ ultima = ultimaVersion() }) {
-            val u = ultima
-            val actual = versionApp(this)
-            when {
-                u == null -> aviso("No se pudo consultar GitHub")
-                comparar(u, actual) > 0 || !actual.first().isDigit() ->
-                    AlertDialog.Builder(this).setTitle("Versión $u disponible")
-                        .setMessage("Tenés la $actual. Se baja el instalador desde GitHub y Android pide confirmar la instalación.")
-                        .setPositiveButton("Descargar") { _, _ -> abrirWeb("https://github.com/$REPO/releases/latest/download/diskalert.apk") }
-                        .setNegativeButton("Después", null).show()
-                else -> aviso("Ya tenés la última versión ($actual)")
-            }
-        }
-    }
-
-    private fun ultimaVersion(): String? = try {
-        val c = URL("https://github.com/$REPO/releases/latest").openConnection() as HttpURLConnection
-        c.instanceFollowRedirects = false
-        c.connectTimeout = 10000; c.readTimeout = 10000
-        val loc = c.getHeaderField("Location")
-        c.disconnect()
-        loc?.substringAfterLast("/tag/v", "")?.takeIf { it.isNotBlank() }
-    } catch (e: Exception) { null }
-
-    private fun comparar(a: String, b: String): Int {
-        val x = a.split('.').map { it.toIntOrNull() ?: 0 }
-        val y = b.split('.').map { it.toIntOrNull() ?: 0 }
-        for (i in 0 until maxOf(x.size, y.size)) {
-            val d = (x.getOrNull(i) ?: 0) - (y.getOrNull(i) ?: 0)
-            if (d != 0) return d
-        }
-        return 0
-    }
 }
