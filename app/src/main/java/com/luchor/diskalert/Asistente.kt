@@ -2,9 +2,12 @@ package com.luchor.diskalert
 
 import android.accessibilityservice.AccessibilityService
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -44,6 +47,8 @@ class Asistente : AccessibilityService() {
     companion object {
         @Volatile var instancia: Asistente? = null
         @Volatile var tarea: Tarea? = null
+        /** App que el usuario tiene en pantalla (la detención automática no la toca). */
+        @Volatile var enPantalla: String? = null
         private const val ESPERA = 15_000L
 
         private val T_FORZAR = listOf("Forzar detención", "Forzar detencion", "Forzar la detención", "Forzar cierre",
@@ -216,6 +221,52 @@ class Asistente : AccessibilityService() {
             } catch (e: Exception) { }
         }
 
+        // ---------------------------------------------------------- Detención automática (varias apps)
+        private val colaDetener = ArrayDeque<String>()
+        @Volatile var detenerActivo = false
+        private val detHechas = ArrayList<String>()
+        private val detFallas = ArrayList<String>()
+        private var detOrigen = ""
+
+        /** Fuerza la detención de varias apps, una por una. Devuelve false si el asistente está apagado u ocupado. */
+        fun detenerLote(ctx: Context, pkgs: List<String>, origen: String): Boolean {
+            if (instancia == null) return false
+            if (tarea != null || loteActivo || rutinaActiva || detenerActivo) return false
+            colaDetener.clear(); colaDetener.addAll(pkgs)
+            detHechas.clear(); detFallas.clear(); detOrigen = origen
+            detenerActivo = colaDetener.isNotEmpty()
+            if (detenerActivo) siguienteDetener(ctx.applicationContext)
+            return true
+        }
+
+        fun siguienteDetener(ctx: Context) {
+            val s = instancia
+            if (!detenerActivo) return
+            if (s == null) { terminarDetener(ctx, "se desactivó el asistente"); return }
+            if (colaDetener.isEmpty()) { terminarDetener(ctx, null); return }
+            val pkg = colaDetener.removeFirst()
+            if (Medidor.enEjecucion(ctx, pkg) != true) { siguienteDetener(ctx); return }   // ya se detuvo
+            tarea = Tarea(pkg, AccionApp.FORZAR, null)
+            s.arrancar()
+            try {
+                s.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            } catch (e: Exception) { tarea = null; detFallas.add(Medidor.nombreApp(ctx, pkg)); siguienteDetener(ctx) }
+        }
+
+        private fun terminarDetener(ctx: Context, motivo: String?) {
+            if (!detenerActivo) return
+            detenerActivo = false
+            colaDetener.clear()
+            val partes = ArrayList<String>()
+            if (detHechas.isNotEmpty()) partes.add("detuvo " + detHechas.joinToString(", "))
+            if (detFallas.isNotEmpty()) partes.add("no pudo con " + detFallas.joinToString(", "))
+            if (motivo != null) partes.add("cortada: $motivo")
+            val texto = partes.joinToString("; ").ifEmpty { "ya estaban detenidas" }
+            Registro.agregar(ctx, "Detención automática ($detOrigen): $texto")
+            DetenerAuto.terminado(ctx, texto.replaceFirstChar { it.uppercase() })
+        }
+
         /** El asistente está activado en Accesibilidad. */
         fun activado(ctx: Context): Boolean {
             val s = try {
@@ -252,18 +303,41 @@ class Asistente : AccessibilityService() {
     private val procesar = Runnable { paso() }
     private var ultimoPkg: String? = null
 
+    // Al desbloquear: si la detención automática quedó pendiente, aparece su pantalla (USER_PRESENT no llega
+    // a receptores del manifiesto desde Android 8, así que lo escucha el asistente mientras está activo).
+    private val desbloqueo = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.action == Intent.ACTION_USER_PRESENT)
+                h.postDelayed({ try { DetenerAuto.alDesbloquear(applicationContext) } catch (x: Throwable) { } }, 800)
+        }
+    }
+    private var escuchando = false
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instancia = this
+        try {
+            val f = IntentFilter(Intent.ACTION_USER_PRESENT)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(desbloqueo, f, Context.RECEIVER_EXPORTED) else registerReceiver(desbloqueo, f)
+            escuchando = true
+        } catch (x: Exception) { }
+        Thread { try { DetenerAuto.asegurar(applicationContext) } catch (x: Throwable) { } }.start()
+    }
+
+    private fun dejarDeEscuchar() {
+        if (escuchando) try { unregisterReceiver(desbloqueo) } catch (x: Exception) { }
+        escuchando = false
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         instancia = null
+        dejarDeEscuchar()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         instancia = null
+        dejarDeEscuchar()
         super.onDestroy()
     }
 
@@ -280,6 +354,7 @@ class Asistente : AccessibilityService() {
         if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = e.packageName?.toString() ?: return
         if (ignorar(pkg, e.className?.toString())) return
+        enPantalla = pkg
         val previo = ultimoPkg
         if (pkg == previo) return
         ultimoPkg = pkg
@@ -622,6 +697,11 @@ class Asistente : AccessibilityService() {
             // Revisa de nuevo en unos minutos (la subida a Google también la detecta el oyente de notificaciones).
             if (ok) CopiaWa.programarRevision(applicationContext, System.currentTimeMillis() + 3 * 60_000L)
             if (mensaje != null) h.post { Toast.makeText(applicationContext, mensaje, Toast.LENGTH_LONG).show() }
+            return
+        }
+        if (t.accion == AccionApp.FORZAR && detenerActivo) {
+            (if (ok) detHechas else detFallas).add(Medidor.nombreApp(this, t.pkg))
+            h.postDelayed({ siguienteDetener(applicationContext) }, 900)
             return
         }
         if (t.accion == AccionApp.LIMPIAR) {

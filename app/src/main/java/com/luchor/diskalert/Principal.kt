@@ -130,6 +130,7 @@ class MainActivity : Pantalla() {
         boton("Apps y caché") { startActivity(Intent(this, AppsActivity::class.java)) }
         boton("Buscar app (abrir sus ajustes)") { startActivity(Intent(this, BuscarAppsActivity::class.java)) }
         boton("Apps en ejecución (forzar detención)") { startActivity(Intent(this, EjecucionActivity::class.java)) }
+        boton("Detención automática de apps (${DetenerAuto.apps(this).size}${if (DetenerAuto.activa(this)) ", activada" else ""})") { startActivity(Intent(this, DetenerAutoActivity::class.java)) }
         boton("Reglas de borrado (${Datos.reglas.size})") { startActivity(Intent(this, ReglasActivity::class.java)) }
         boton("Papelera (${fmtBytes(Papelera.total())})") { startActivity(Intent(this, PapeleraActivity::class.java)) }
         boton("Espacio liberado") { startActivity(Intent(this, LiberadoActivity::class.java)) }

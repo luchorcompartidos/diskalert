@@ -517,6 +517,7 @@ class RevisionJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
             try { Arranques.actualizar(applicationContext) } catch (e: Throwable) { }
+            try { DetenerAuto.asegurar(applicationContext) } catch (e: Throwable) { }
             try { Motor.revisar(applicationContext, false) } catch (e: Throwable) { }
             jobFinished(params, false)
         }.start()

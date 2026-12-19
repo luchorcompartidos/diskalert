@@ -84,6 +84,13 @@
             tools:targetApi="27" />
         <receiver android:name=".CopiaReceiver" android:exported="false" />
 
+        <!-- Detención automática: configuración, pantalla al desbloquear y revisión programada. -->
+        <activity android:name=".DetenerAutoActivity" android:exported="false" />
+        <activity android:name=".AlarmaDetenerActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:launchMode="singleTop" android:excludeFromRecents="true" android:taskAffinity="" />
+        <receiver android:name=".DetenerReceiver" android:exported="false" />
+
         <!-- Asistente (accesibilidad): toca «Forzar detención» y «Almacenamiento y caché» en la ficha de la app. -->
         <service
             android:name=".Asistente"
