@@ -199,6 +199,7 @@ object Motor {
     /** Después de forzar la detención: la vigilancia queda en OK y se saca la notificación. */
     fun marcarDetenida(ctx: Context, pkg: String) {
         val app = ctx.applicationContext
+        try { Arranques.detenida(app, pkg) } catch (e: Throwable) { }
         Datos.cargar(app)
         for (v in Datos.copiaVigilancias()) {
             if (v.objetivo != Objetivo.EN_EJECUCION || v.param != pkg) continue
@@ -515,6 +516,7 @@ object Programador {
 class RevisionJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
+            try { Arranques.actualizar(applicationContext) } catch (e: Throwable) { }
             try { Motor.revisar(applicationContext, false) } catch (e: Throwable) { }
             jobFinished(params, false)
         }.start()

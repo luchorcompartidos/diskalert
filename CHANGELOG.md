@@ -1,5 +1,6 @@
 # CHANGELOG — DiskAlert
 
+- v0.0.19 (2026-12-19): «Apps en ejecución»: nuevo orden «Tiempo en ejecución» (por defecto, mayor arriba), contado desde que la app arranca (primer o segundo plano) hasta que se fuerza su detención; cada fila muestra «En ejecución … (desde …)».
 - v0.0.18 (2026-12-19): copia de WhatsApp: nombre del archivo y texto del botón configurables; también avisa si el archivo más nuevo de la carpeta de copias no es el configurado; puede hacer la copia sola con el asistente o preguntar con una pantalla de alarma (hacer ahora / posponer / anular / ir a DiskAlert); botón «Hacer copia ahora» en la notificación.
 - v0.0.17 (2026-12-19): aviso de versión nueva al abrir, al volver y cada 30 min con la app abierta, con «Descargar e instalar» dentro de la app (antes «Buscar versión nueva» solo abría el navegador).
 - v0.0.16 (2026-12-18): la vigilancia de la copia de WhatsApp también ve cuándo termina la subida a Google (con «Acceso a notificaciones») y toma la fecha más nueva entre el archivo local y Google.

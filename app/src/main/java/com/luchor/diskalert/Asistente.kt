@@ -283,6 +283,7 @@ class Asistente : AccessibilityService() {
         val previo = ultimoPkg
         if (pkg == previo) return
         ultimoPkg = pkg
+        try { Arranques.abierta(applicationContext, pkg) } catch (x: Throwable) { }
         if (previo == null) return
         // Se salió de una app vigilada: si quedó en ejecución, avisa ya (sin esperar la revisión periódica).
         val vigilada = try {

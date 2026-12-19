@@ -34,6 +34,8 @@ class FilaApp(val pkg: String, val nombre: String, val sistema: Boolean) {
     var ultimoUso = 0L
     var usoHoy = 0L
     var uso7 = 0L
+    var inicio = 0L              // en ejecución desde (0 = no se sabe)
+    var inicioAprox = false      // true = «al menos desde»
     @Volatile var tam = -1L
     @Volatile var cache = -1L
     val clave: String = sinTildes("$nombre $pkg")
@@ -58,7 +60,8 @@ fun fmtDuracion(ms: Long): String {
     return when {
         min < 1 -> "menos de 1 min"
         min < 60 -> "$min min"
-        else -> "${min / 60} h ${min % 60} min"
+        min < 1440 -> "${min / 60} h ${min % 60} min"
+        else -> "${min / 1440} d ${(min % 1440) / 60} h"
     }
 }
 
@@ -232,14 +235,14 @@ class BuscarAppsActivity : PantallaLista() {
 // ------------------------------------------------------------------ Apps en ejecución
 
 enum class Orden(val etiqueta: String) {
-    ULTIMO("Último uso"), HOY("Tiempo de uso hoy"), SEMANA("Tiempo de uso en 7 días"),
+    EJECUCION("Tiempo en ejecución"), ULTIMO("Último uso"), HOY("Tiempo de uso hoy"), SEMANA("Tiempo de uso en 7 días"),
     TAMANIO(ET_TAM_APP), TAMANIO_CACHE(ET_TAM_APP_CACHE), NOMBRE("Nombre")
 }
 
 class EjecucionActivity : PantallaLista() {
-    // Clave nueva desde v0.0.13: así todos arrancan con «Tiempo de uso hoy» y, si cambian el orden, se recuerda.
-    private val CLAVE_ORDEN = "ordenEjecucion2"
-    private var orden = Orden.HOY
+    // Clave nueva desde v0.0.19: así todos arrancan con «Tiempo en ejecución» y, si cambian el orden, se recuerda.
+    private val CLAVE_ORDEN = "ordenEjecucion3"
+    private var orden = Orden.EJECUCION
     private var conSistema = false
     private var midiendo = false
     private var tamaniosListos = false
@@ -250,7 +253,7 @@ class EjecucionActivity : PantallaLista() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "Apps en ejecución"
-        orden = enumDe(getSharedPreferences("ajustes", Context.MODE_PRIVATE).getString(CLAVE_ORDEN, null), Orden.HOY)
+        orden = enumDe(getSharedPreferences("ajustes", Context.MODE_PRIVATE).getString(CLAVE_ORDEN, null), Orden.EJECUCION)
         armar()
         selector("Ordenar por", Orden.values().toList(), orden, { it.etiqueta }, cabecera) {
             if (it != orden) {
@@ -276,6 +279,10 @@ class EjecucionActivity : PantallaLista() {
 
     override fun detalle(f: FilaApp): String {
         val partes = ArrayList<String>()
+        if (f.inicio > 0) {
+            val dur = fmtDuracion(System.currentTimeMillis() - f.inicio)
+            partes.add("En ejecución $dur (${if (f.inicioAprox) "al menos desde" else "desde"} ${fmtFecha(f.inicio)})")
+        }
         if (conUso) {
             partes.add(if (f.ultimoUso > 0) "Usada ${fmtFecha(f.ultimoUso)}" else "Sin uso en 7 días")
             partes.add("hoy ${fmtDuracion(f.usoHoy)}")
@@ -308,6 +315,8 @@ class EjecucionActivity : PantallaLista() {
                     (conSistema || !esSistema(it))
             }.map { FilaApp(it.packageName, try { it.loadLabel(pm).toString() } catch (e: Exception) { it.packageName }, esSistema(it)) }
             if (conUso) completarUso(l)
+            val arr = Arranques.actualizar(this)
+            l.forEach { f -> arr[f.pkg]?.let { f.inicio = it.inicio; f.inicioAprox = it.aprox } }
             l.forEach { f -> tamAnteriores[f.pkg]?.let { f.tam = it.first; f.cache = it.second } }
             nuevas = l
         }) {
@@ -352,6 +361,9 @@ class EjecucionActivity : PantallaLista() {
 
     private fun ordenar() {
         vista = when (orden) {
+            // Más tiempo en ejecución arriba = inicio más viejo; sin inicio conocido, al final.
+            Orden.EJECUCION -> filas.sortedWith(compareBy<FilaApp> { if (it.inicio > 0) it.inicio else Long.MAX_VALUE }
+                .thenByDescending { it.usoHoy }.thenBy { sinTildes(it.nombre) })
             Orden.ULTIMO -> filas.sortedWith(compareByDescending<FilaApp> { it.ultimoUso }.thenBy { sinTildes(it.nombre) })
             Orden.HOY -> filas.sortedWith(compareByDescending<FilaApp> { it.usoHoy }.thenByDescending { it.ultimoUso }.thenBy { sinTildes(it.nombre) })
             Orden.SEMANA -> filas.sortedWith(compareByDescending<FilaApp> { it.uso7 }.thenByDescending { it.ultimoUso }.thenBy { sinTildes(it.nombre) })
